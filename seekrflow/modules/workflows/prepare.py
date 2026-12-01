@@ -280,7 +280,23 @@ def _default_md_reporters(item: typing.Any) -> list:
         anchor_reporter.interval = 100
         reporters.append(anchor_reporter)
     state_reporter = State_reporter_input()
-    state_reporter.interval = item.checkpoint_interval
+    state_reporter.name = item.get_state_reporter_name()
+    state_reporter.to_stdout = False
+    state_reporter.interval = item.state_reporter_interval
+    state_reporter.step = True
+    state_reporter.potential_energy = True
+    state_reporter.kinetic_energy = True
+    state_reporter.temperature = True
+    state_reporter.volume = True
+    if item.state_reporter_profile in ("equilibration", "membrane"):
+        state_reporter.total_energy = True
+        state_reporter.bond_energy = True
+        state_reporter.angle_energy = True
+        state_reporter.dihedral_energy = True
+        state_reporter.nonbonded_energy = True
+    if item.state_reporter_profile == "membrane":
+        state_reporter.xy_area = True
+        state_reporter.membrane_selection = item.membrane_selection_name
     reporters.append(state_reporter)
     if item.position_reporter_interval is not None:
         position_reporter = Position_reporter_input()

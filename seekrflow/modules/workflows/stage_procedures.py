@@ -26,6 +26,7 @@ import mdtraj
 
 import seekrflow.modules.workflows.utilities as utilities_module
 import seekrflow.modules.workflows.membrane_utils as membrane_utils
+import seekrflow.modules.workflows.protein_geometry as protein_geometry
 
 INITIAL = "initial"
 
@@ -339,11 +340,24 @@ class MD_stage_item(Stage_item_base):
     position_reporter_interval: int | None = field(
         default=None,
         validator=validators.optional(validators.instance_of(int)))
+    state_reporter_interval: int = field(
+        default=1000,
+        validator=[validators.instance_of(int), validators.gt(0)])
+    state_reporter_profile: typing.Literal[
+        "standard", "equilibration", "membrane"] = field(
+        default="standard",
+        validator=validators.in_(["standard", "equilibration", "membrane"]))
+    membrane_selection_name: str | None = field(
+        default=None,
+        validator=validators.optional(validators.instance_of(str)))
     enforce_periodic_box: bool = field(
         default=True, validator=validators.instance_of(bool))
 
     def get_position_reporter_name(self) -> str:
         return f"{self.name}_position_reporter"
+
+    def get_state_reporter_name(self) -> str:
+        return f"{self.name}_state_reporter"
 
 @define
 class BD_stage_item(Stage_item_base):
@@ -422,7 +436,12 @@ DEFAULT_GLOBULAR_EQUIL_SCHEDULE: list[dict] = [
      "run_minimization": True,
      "backbone_force_constant": 41840.0, 
      "sidechain_force_constant": 41840.0, 
-     "nonprotein_force_constant": 41840.0, 
+     "nonprotein_force_constant": 41840.0,
+     # Protein stereo: kJ/mol/rad^2 in seekr's 0.5*k form. 2092 matches
+     # CHARMM-GUI 250 kcal/mol/rad^2 doubled for that factor.
+     "ca_chirality_force_constant": 2092.0,
+     "cb_chirality_force_constant": 2092.0,
+     "trans_peptide_force_constant": 2092.0,
      "number_of_steps": 10000,
      "heat_ramp_start": 100.0,
      "heat_ramp_stride": 10.0,
@@ -434,6 +453,9 @@ DEFAULT_GLOBULAR_EQUIL_SCHEDULE: list[dict] = [
      "backbone_force_constant": 41840.0, 
      "sidechain_force_constant": 41840.0, 
      "nonprotein_force_constant": 41840.0,
+     "ca_chirality_force_constant": 2092.0,
+     "cb_chirality_force_constant": 2092.0,
+     "trans_peptide_force_constant": 2092.0,
      "number_of_steps": 100000,
      "heat_ramp_start": None,
      "heat_ramp_stride": None,
@@ -444,7 +466,10 @@ DEFAULT_GLOBULAR_EQUIL_SCHEDULE: list[dict] = [
      "run_minimization": False,
      "backbone_force_constant": 4184.0, 
      "sidechain_force_constant": 4184.0, 
-     "nonprotein_force_constant": 4184.0, 
+     "nonprotein_force_constant": 4184.0,
+     "ca_chirality_force_constant": 836.8,
+     "cb_chirality_force_constant": 836.8,
+     "trans_peptide_force_constant": 836.8,
      "number_of_steps": 10000,
      "heat_ramp_start": 100.0,
      "heat_ramp_stride": 10.0,
@@ -456,6 +481,9 @@ DEFAULT_GLOBULAR_EQUIL_SCHEDULE: list[dict] = [
      "backbone_force_constant": 4184.0, 
      "sidechain_force_constant": 4184.0, 
      "nonprotein_force_constant": 4184.0,
+     "ca_chirality_force_constant": 836.8,
+     "cb_chirality_force_constant": 836.8,
+     "trans_peptide_force_constant": 836.8,
      "number_of_steps": 100000,
      "heat_ramp_start": None,
      "heat_ramp_stride": None,
@@ -467,6 +495,9 @@ DEFAULT_GLOBULAR_EQUIL_SCHEDULE: list[dict] = [
      "backbone_force_constant": 418.4, 
      "sidechain_force_constant": 418.4, 
      "nonprotein_force_constant": 418.4,
+     "ca_chirality_force_constant": 418.4,
+     "cb_chirality_force_constant": 418.4,
+     "trans_peptide_force_constant": 418.4,
      "number_of_steps": 200000,
      "heat_ramp_start": None,
      "heat_ramp_stride": None,
@@ -478,6 +509,9 @@ DEFAULT_GLOBULAR_EQUIL_SCHEDULE: list[dict] = [
      "backbone_force_constant": 418.4, 
      "sidechain_force_constant": 0.0, 
      "nonprotein_force_constant": 0.0,
+     "ca_chirality_force_constant": 418.4,
+     "cb_chirality_force_constant": 418.4,
+     "trans_peptide_force_constant": 418.4,
      "number_of_steps": 200000,
      "heat_ramp_start": None,
      "heat_ramp_stride": None,
@@ -489,6 +523,9 @@ DEFAULT_GLOBULAR_EQUIL_SCHEDULE: list[dict] = [
      "backbone_force_constant": 0.0, 
      "sidechain_force_constant": 0.0, 
      "nonprotein_force_constant": 0.0,
+     "ca_chirality_force_constant": 209.2,
+     "cb_chirality_force_constant": 209.2,
+     "trans_peptide_force_constant": 209.2,
      "number_of_steps": 500000,
      "heat_ramp_start": None,
      "heat_ramp_stride": None,
@@ -503,6 +540,9 @@ DEFAULT_MEMBRANE_EQUIL_SCHEDULE: list[dict] = [
      "backbone_force_constant": 41840.0,
      "sidechain_force_constant": 41840.0,
      "nonprotein_force_constant": 41840.0,
+     "ca_chirality_force_constant": 2092.0,
+     "cb_chirality_force_constant": 2092.0,
+     "trans_peptide_force_constant": 2092.0,
      "phosphorus_atoms_force_constant": 2092.0,
      # Doubled vs legacy draft: seekr uses 0.5*k; CHARMM-GUI OpenMM uses fc*(…)^2.
      "cis_double_bonds_force_constant": 2092.0,
@@ -518,6 +558,9 @@ DEFAULT_MEMBRANE_EQUIL_SCHEDULE: list[dict] = [
      "backbone_force_constant": 41840.0,
      "sidechain_force_constant": 41840.0,
      "nonprotein_force_constant": 41840.0,
+     "ca_chirality_force_constant": 836.8,
+     "cb_chirality_force_constant": 836.8,
+     "trans_peptide_force_constant": 836.8,
      "phosphorus_atoms_force_constant": 2092.0,
      "cis_double_bonds_force_constant": 836.8,
      "glycerol_impropers_force_constant": 836.8,
@@ -532,6 +575,9 @@ DEFAULT_MEMBRANE_EQUIL_SCHEDULE: list[dict] = [
      "backbone_force_constant": 4184.0,
      "sidechain_force_constant": 4184.0,
      "nonprotein_force_constant": 4184.0,
+     "ca_chirality_force_constant": 836.8,
+     "cb_chirality_force_constant": 836.8,
+     "trans_peptide_force_constant": 836.8,
      "phosphorus_atoms_force_constant": 1046.0,
      "cis_double_bonds_force_constant": 836.8,
      "glycerol_impropers_force_constant": 836.8,
@@ -546,6 +592,9 @@ DEFAULT_MEMBRANE_EQUIL_SCHEDULE: list[dict] = [
      "backbone_force_constant": 4184.0,
      "sidechain_force_constant": 4184.0,
      "nonprotein_force_constant": 4184.0,
+     "ca_chirality_force_constant": 836.8,
+     "cb_chirality_force_constant": 836.8,
+     "trans_peptide_force_constant": 836.8,
      "phosphorus_atoms_force_constant": 1046.0,
      "cis_double_bonds_force_constant": 836.8,
      "glycerol_impropers_force_constant": 836.8,
@@ -560,6 +609,9 @@ DEFAULT_MEMBRANE_EQUIL_SCHEDULE: list[dict] = [
      "backbone_force_constant": 4184.0,
      "sidechain_force_constant": 4184.0,
      "nonprotein_force_constant": 4184.0,
+     "ca_chirality_force_constant": 418.4,
+     "cb_chirality_force_constant": 418.4,
+     "trans_peptide_force_constant": 418.4,
      "phosphorus_atoms_force_constant": 418.4,
      "cis_double_bonds_force_constant": 418.4,
      "glycerol_impropers_force_constant": 418.4,
@@ -574,6 +626,9 @@ DEFAULT_MEMBRANE_EQUIL_SCHEDULE: list[dict] = [
      "backbone_force_constant": 418.4,
      "sidechain_force_constant": 418.4,
      "nonprotein_force_constant": 418.4,
+     "ca_chirality_force_constant": 418.4,
+     "cb_chirality_force_constant": 418.4,
+     "trans_peptide_force_constant": 418.4,
      "phosphorus_atoms_force_constant": 209.2,
      "cis_double_bonds_force_constant": 418.4,
      "glycerol_impropers_force_constant": 418.4,
@@ -588,6 +643,9 @@ DEFAULT_MEMBRANE_EQUIL_SCHEDULE: list[dict] = [
      "backbone_force_constant": 418.4,
      "sidechain_force_constant": 0.0,
      "nonprotein_force_constant": 0.0,
+     "ca_chirality_force_constant": 209.2,
+     "cb_chirality_force_constant": 209.2,
+     "trans_peptide_force_constant": 209.2,
      "phosphorus_atoms_force_constant": 41.84,
      "cis_double_bonds_force_constant": 209.2,
      "glycerol_impropers_force_constant": 209.2,
@@ -602,6 +660,9 @@ DEFAULT_MEMBRANE_EQUIL_SCHEDULE: list[dict] = [
      "backbone_force_constant": 0.0,
      "sidechain_force_constant": 0.0,
      "nonprotein_force_constant": 0.0,
+     "ca_chirality_force_constant": 209.2,
+     "cb_chirality_force_constant": 209.2,
+     "trans_peptide_force_constant": 209.2,
      "phosphorus_atoms_force_constant": 0.0,
      "cis_double_bonds_force_constant": 0.0,
      "glycerol_impropers_force_constant": 0.0,
@@ -694,6 +755,9 @@ class Stage_procedure_base:
     position_reporter_interval: int | None = field(
         default=None,
         validator=validators.optional(validators.instance_of(int)))
+    state_reporter_interval: int = field(
+        default=1000,
+        validator=[validators.instance_of(int), validators.gt(0)])
     run_minimization: bool = field(
         default=False, validator=validators.instance_of(bool))
 
@@ -815,16 +879,79 @@ def _append_com_restraint(
         ))
 
 
+def _append_protein_stereo_restraints(
+        restraints: list[Restraint_spec],
+        row: dict,
+        stereo: dict[str, list[tuple[int, int, int, int]]],
+        ) -> None:
+    """
+    Append canonical Cα, Thr/Ile Cβ, and non-proline trans-peptide torsions.
+
+    A missing or zero force constant omits that restraint, including when a
+    custom schedule does not define the key.
+    """
+    groups = (
+        ("ca_chirality_force_constant", "ca_chirality",
+         protein_geometry.CHIRALITY_THETA0),
+        ("cb_chirality_force_constant", "cb_chirality",
+         protein_geometry.CHIRALITY_THETA0),
+        ("trans_peptide_force_constant", "trans_peptide",
+         protein_geometry.TRANS_PEPTIDE_THETA0),
+    )
+    for key, stereo_key, theta0 in groups:
+        force_constant = float(row.get(key, 0.0))
+        indices = stereo[stereo_key]
+        if force_constant > 0.0 and indices:
+            restraints.append(Torsion_restraint_spec(
+                torsion_indices=list(indices),
+                torsion_values=[float(theta0)] * len(indices),
+                force_constant=force_constant,
+            ))
+
+
+def _membrane_member_selection_name(
+        procedure: typing.Any,
+        ctx: typing.Any,
+        ) -> str | None:
+    """
+    Member name whose resolved atoms define bilayer thickness.
+
+    ``None`` omits the thickness column. A name that is missing from the
+    molecular-dynamics selections, or that resolved to no atoms, is an error.
+    """
+    member_name = procedure.membrane_member_name
+    if member_name is None:
+        return None
+    selections = getattr(ctx, "selections", {}).get("molecular_dynamics", {})
+    indices = selections.get(member_name)
+    if not indices:
+        raise ValueError(
+            f"membrane_member_name {member_name!r} is not a resolved "
+            "molecular_dynamics selection, or that selection is empty.")
+    return member_name
+
+
 @define
 class Equilibration_globular_stage_procedure(Stage_procedure_base):
     """
     A heat-ramp + progressive restraint-relaxation equilibration, expanded from
     a schedule of positional-restraint holds on a single named selection.
 
+    Protein Cα chirality, Thr/Ile Cβ chirality, and non-proline trans peptide
+    bonds are held with torsion restraints. Each schedule row supplies the
+    force constants; a zero value omits that restraint.
+
     An optional COM reference structure restrains every residue it contains
     when a schedule row sets a positive ``com_force_constant``.
+
+    A position trajectory is written every ``position_reporter_interval``
+    steps (10000 by default). State data is written to a file every
+    ``state_reporter_interval`` steps, including component energies.
     """
     type: typing.Literal["equilibration_globular"] = "equilibration_globular"
+    position_reporter_interval: int | None = field(
+        default=10000,
+        validator=validators.optional(validators.instance_of(int)))
     reference_structure_filename: str | None = field(
         default=None, validator=validators.optional(validators.instance_of(str)))
     com_reference_structure_filename: str | None = field(
@@ -844,6 +971,15 @@ class Equilibration_globular_stage_procedure(Stage_procedure_base):
         target_temperature = getattr(ctx, "target_temperature", 298.15)
         com_selection_names, com_coordinates_filename = \
             _prepare_com_restraints(self, ctx)
+        if self.reference_structure_filename is not None:
+            ref_mdtraj = mdtraj.load(self.reference_structure_filename)
+        else:
+            ref_mdtraj = mdtraj.load(ctx.md_structure_filename)
+        md_mdtraj = mdtraj.load(ctx.md_structure_filename)
+        ref_atom_indices, md_atom_indices = utilities_module\
+            .obtain_md_ref_structure_map(ref_mdtraj[0], md_mdtraj[0],
+                                         self.align_selection_str)
+        stereo = protein_geometry.identify_protein_stereo_torsions(md_mdtraj)
         items: list[Stage_item_base] = []
         for row in self.schedule:
             sampling = Conventional_sampling_spec()
@@ -860,15 +996,7 @@ class Equilibration_globular_stage_procedure(Stage_procedure_base):
             
             else:
                 number_of_steps = int(row["number_of_steps"])
-            
-            if self.reference_structure_filename is not None:
-                ref_mdtraj = mdtraj.load(self.reference_structure_filename)
-            else:
-                ref_mdtraj = mdtraj.load(ctx.md_structure_filename)
-            md_mdtraj = mdtraj.load(ctx.md_structure_filename)
-            ref_atom_indices, md_atom_indices = utilities_module\
-                .obtain_md_ref_structure_map(ref_mdtraj[0], md_mdtraj[0],
-                                             self.align_selection_str)
+
             restraints: list[Restraint_spec] = []
             
             # Backbone restraints
@@ -968,6 +1096,7 @@ class Equilibration_globular_stage_procedure(Stage_procedure_base):
             _append_com_restraint(
                 restraints, row, com_selection_names,
                 com_coordinates_filename)
+            _append_protein_stereo_restraints(restraints, row, stereo)
 
             items.append(MD_stage_item(
                 name=row["name"],
@@ -979,6 +1108,8 @@ class Equilibration_globular_stage_procedure(Stage_procedure_base):
                     number_of_steps=number_of_steps),
                 timestep=float(row["timestep"]),
                 position_reporter_interval=self.position_reporter_interval,
+                state_reporter_interval=self.state_reporter_interval,
+                state_reporter_profile="equilibration",
                 ))
         return _chain(items, input_stage_name)
 
@@ -1004,14 +1135,25 @@ class Equilibration_membrane_stage_procedure(Stage_procedure_base):
     Heat-ramp + progressive restraint-relaxation equilibration for a
     membrane (or membrane-protein) system.
 
-    Protein restraints match the globular procedure. Lipid-specific
-    restraints follow CHARMM-GUI practice: phosphorus Z-only planar
-    restraints plus cis double-bond and glycerol C2 improper torsions.
-    There is no full-XYZ lipid headgroup restraint.
+    Protein restraints match the globular procedure, including Cα
+    chirality, Thr/Ile Cβ chirality, and non-proline trans peptide
+    torsions. Lipid-specific restraints follow CHARMM-GUI practice:
+    phosphorus Z-only planar restraints plus cis double-bond and glycerol
+    C2 improper torsions. There is no full-XYZ lipid headgroup restraint.
 
     Protein center-of-mass restraints match the globular procedure.
+
+    Position and state reporters match the globular procedure. The state
+    file also records the membrane XY area. Bilayer thickness is reported
+    when ``membrane_member_name`` names a resolved component member.
     """
     type: typing.Literal["equilibration_membrane"] = "equilibration_membrane"
+    position_reporter_interval: int | None = field(
+        default=10000,
+        validator=validators.optional(validators.instance_of(int)))
+    membrane_member_name: str | None = field(
+        default=None,
+        validator=validators.optional(validators.instance_of(str)))
     reference_structure_filename: str | None = field(
         default=None, validator=validators.optional(validators.instance_of(str)))
     com_reference_structure_filename: str | None = field(
@@ -1031,6 +1173,7 @@ class Equilibration_membrane_stage_procedure(Stage_procedure_base):
         target_temperature = getattr(ctx, "target_temperature", 298.15)
         com_selection_names, com_coordinates_filename = \
             _prepare_com_restraints(self, ctx)
+        membrane_selection_name = _membrane_member_selection_name(self, ctx)
         if self.reference_structure_filename is not None:
             ref_mdtraj = mdtraj.load(self.reference_structure_filename)
         else:
@@ -1050,6 +1193,7 @@ class Equilibration_membrane_stage_procedure(Stage_procedure_base):
         glycerol_theta0s = [
             membrane_utils.glycerol_improper_theta0(md_mdtraj.xyz[0], improper)
             for improper in glycerol_impropers]
+        stereo = protein_geometry.identify_protein_stereo_torsions(md_mdtraj)
 
         PHOSPHORUS_SELECTION_NAME = "phosphorus_for_equilibration"
         if phosphorus_indices:
@@ -1216,6 +1360,8 @@ class Equilibration_membrane_stage_procedure(Stage_procedure_base):
                         row["glycerol_impropers_force_constant"]),
                 ))
 
+            _append_protein_stereo_restraints(restraints, row, stereo)
+
             items.append(MD_stage_item(
                 name=row["name"],
                 run_minimization=bool(row.get("run_minimization", False)),
@@ -1226,6 +1372,9 @@ class Equilibration_membrane_stage_procedure(Stage_procedure_base):
                     number_of_steps=number_of_steps),
                 timestep=float(row["timestep"]),
                 position_reporter_interval=self.position_reporter_interval,
+                state_reporter_interval=self.state_reporter_interval,
+                state_reporter_profile="membrane",
+                membrane_selection_name=membrane_selection_name,
                 ))
         return _chain(items, input_stage_name)
 
@@ -1369,6 +1518,7 @@ class Seeding_stage_procedure(Stage_procedure_base):
             completion=completion_criteria,
             reporter_name=reporter_name,
             position_reporter_interval=self.position_reporter_interval,
+            state_reporter_interval=self.state_reporter_interval,
         )
         if self.include_logistic_stage:
             logistic_stage = Logistic_anchor_from_reporter_stage_item(
@@ -1419,6 +1569,7 @@ class MMVT_stage_procedure(Stage_procedure_base):
             completion=Number_of_steps_completion_spec(
                 number_of_steps=self.number_of_steps),
             position_reporter_interval=self.position_reporter_interval,
+            state_reporter_interval=self.state_reporter_interval,
         )
         return _chain([mmvt_stage], input_stage_name)
 
@@ -1541,6 +1692,7 @@ class RAMD_stage_procedure(Stage_procedure_base):
             completion=Number_of_steps_completion_spec(
                 number_of_steps=number_of_equil_steps),
             position_reporter_interval=self.starting_structure_interval,
+            state_reporter_interval=self.state_reporter_interval,
             enforce_periodic_box=False,
             )
         reporter_name = sampling_stage.get_position_reporter_name()
@@ -1562,6 +1714,7 @@ class RAMD_stage_procedure(Stage_procedure_base):
                 cv_value=self.escape_distance,
             ),
             position_reporter_interval=self.position_reporter_interval,
+            state_reporter_interval=self.state_reporter_interval,
         )
         return _chain([sampling_stage, logistic_stage, ramd_stage], input_stage_name)
 

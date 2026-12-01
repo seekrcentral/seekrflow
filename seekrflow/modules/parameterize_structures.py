@@ -5,6 +5,7 @@ Data structures and settings for seekrflow parameterization.
 """
 
 import os
+import shlex
 import typing
 
 from attrs import define, field, validators, Factory
@@ -145,12 +146,46 @@ class PDBFixer_settings:
         if self.find_and_add_missing_atoms:
             fixer.findMissingAtoms()
             fixer.addMissingAtoms()
-        if self.add_missing_hydrogens_pH is not None:
-            fixer.addMissingHydrogens(pH=self.add_missing_hydrogens_pH)
+        # Amino-acid hydrogens are replaced by pdb2pqr. Caps such as ACE are
+        # not amino acids, so the hydrogens added here are the ones that remain.
+        hydrogen_pH = 7.0 if self.add_missing_hydrogens_pH is None \
+            else self.add_missing_hydrogens_pH
+        fixer.addMissingHydrogens(pH=hydrogen_pH)
         with open(output_pdb_filename, "w") as handle:
             openmm_app.PDBFile.writeFile(
                 fixer.topology, fixer.positions, handle, keepIds=True)
         return
+
+
+# Protonation states whose names OpenMM's PDB reader bonds. Neutral lysine
+# (LYN) and deprotonated cysteine (CYM) are absent from that table.
+_TITRATABLE_RESIDUES = ("HIS", "ASP", "GLU")
+
+
+def titratable_residue_selection(pdb_filename: str) -> str:
+    """
+    PROPKA ``chain:resSeq`` list for residues OpenMM can parameterize.
+
+    Histidine, aspartate, and glutamate. Other residues keep the hydrogens
+    already written. A file with none of these residues yields a selection
+    that matches nothing, so PROPKA titrates nothing.
+    """
+    selected = []
+    seen = set()
+    with open(pdb_filename) as handle:
+        for line in handle:
+            if not line.startswith(("ATOM", "HETATM")) or len(line) < 27:
+                continue
+            if line[17:20].strip() not in _TITRATABLE_RESIDUES:
+                continue
+            chain = line[21] if line[21] == " " else line[21].strip()
+            token = f"{chain}:{line[22:26].strip()}{line[26].strip()}"
+            if token not in seen:
+                seen.add(token)
+                selected.append(token)
+    if not selected:
+        return "A:99999"
+    return ",".join(selected)
 
 
 @define
@@ -192,10 +227,13 @@ class PDB2PQR_settings:
         #+f"{output_pdb_string} --with-ph {self.pH} --log-level CRITICAL --drop-water "\
         #+f"--nodebump --noopt {input_pdb_filename} {output_pqr_filename}"
         drop = "--drop-water " if self.drop_water else ""
+        selection = titratable_residue_selection(input_pdb_filename)
         cmd = (
             f"pdb2pqr --ff {self.forcefield} "
             f"--ffout {self.forcefield_output_format} "
-            f"{output_pdb_string}--with-ph {self.pH} --log-level CRITICAL "
+            f"{output_pdb_string}--with-ph {self.pH} "
+            f"--titration-state-method=propka -i {shlex.quote(selection)} "
+            f"--log-level CRITICAL "
             f"{drop}--nodebump --noopt {input_pdb_filename} {output_pqr_filename}"
         )
         print("running command:", cmd)

@@ -2,11 +2,16 @@
 Tests for seekrflow/modules/workflows/stage_procedures.py
 """
 
+import json
+from pathlib import Path
+
 import numpy as np
 import mdtraj
 import pytest
 from seekr.modules.base import mdtraj_center_of_mass
 
+import seekrflow.modules.workflows.prepare as prepare_module
+import seekrflow.modules.workflows.protein_geometry as protein_geometry
 import seekrflow.modules.workflows.stage_procedures as stage_procedures
 from seekrflow.tests.test_modules.test_workflows.test_membrane_utils import (
     write_popc_fragment,
@@ -428,6 +433,184 @@ def test_membrane_expand_adds_com_restraint_from_the_reference_file(
         "membrane_equil_com_res_A_1_ALA"] == [0, 1]
 
 
+def _thr_ala_trajectory():
+    """THR-ALA with a short peptide bond. ALA is the mirror image of THR's Cα."""
+    carbon = mdtraj.element.carbon
+    nitrogen = mdtraj.element.nitrogen
+    oxygen = mdtraj.element.oxygen
+    thr = [
+        _atom("N", nitrogen),
+        _atom("CA", carbon),
+        _atom("C", carbon),
+        _atom("CB", carbon),
+        _atom("OG1", oxygen),
+        _atom("CG2", carbon),
+    ]
+    ala = [
+        _atom("N", nitrogen),
+        _atom("CA", carbon),
+        _atom("C", carbon),
+        _atom("CB", carbon),
+    ]
+    xyz = np.zeros((10, 3))
+    xyz[0] = [-0.20, 0.20, 0.10]
+    xyz[1] = [-0.12, 0.12, 0.00]
+    xyz[2] = [0.00, 0.00, 0.00]
+    xyz[3] = [-0.12, 0.25, 0.00]
+    xyz[4] = [-0.05, 0.35, 0.10]
+    xyz[5] = [-0.20, 0.35, -0.10]
+    xyz[6] = [0.13, 0.00, 0.00]
+    xyz[7] = [0.25, -0.12, 0.00]
+    xyz[8] = [0.35, -0.12, 0.10]
+    xyz[9] = [0.25, -0.12, 0.15]
+    xyz[6:] *= np.array([1.0, -1.0, 1.0])
+    return _trajectory(
+        [("A", [("THR", 1, thr), ("ALA", 2, ala)])],
+        xyz[None, ...],
+    )
+
+
+def test_globular_expand_adds_canonical_protein_stereo_restraints(
+        tmp_path, monkeypatch):
+    traj = _thr_ala_trajectory()
+    items, _ctx = _expand_globular(
+        tmp_path, monkeypatch, traj,
+        [_globular_row(
+            ca_chirality_force_constant=1.5,
+            cb_chirality_force_constant=2.5,
+            trans_peptide_force_constant=3.5,
+        )])
+    torsions = {
+        restraint.force_constant: restraint
+        for restraint in items[0].restraints if restraint.type == "torsion"}
+    assert set(torsions) == {1.5, 2.5, 3.5}
+    ca = torsions[1.5]
+    assert len(ca.torsion_indices) == 2
+    assert ca.torsion_values == [protein_geometry.CHIRALITY_THETA0] * 2
+    ca_names = [
+        [traj.topology.atom(index).name for index in torsion]
+        for torsion in ca.torsion_indices]
+    assert ca_names == [["CA", "N", "C", "CB"], ["CA", "N", "C", "CB"]]
+    cb = torsions[2.5]
+    assert [traj.topology.atom(index).name for index in cb.torsion_indices[0]] \
+        == ["CB", "CA", "OG1", "CG2"]
+    assert cb.torsion_values == [protein_geometry.CHIRALITY_THETA0]
+    peptide = torsions[3.5]
+    assert [
+        traj.topology.atom(index).name for index in peptide.torsion_indices[0]
+    ] == ["CA", "C", "N", "CA"]
+    assert peptide.torsion_values == [protein_geometry.TRANS_PEPTIDE_THETA0]
+
+
+def test_globular_expand_omits_protein_stereo_when_force_constants_are_zero(
+        tmp_path, monkeypatch):
+    items, _ctx = _expand_globular(
+        tmp_path, monkeypatch, _thr_ala_trajectory(),
+        [_globular_row(
+            ca_chirality_force_constant=0.0,
+            cb_chirality_force_constant=0.0,
+            trans_peptide_force_constant=0.0,
+        )])
+    assert all(restraint.type != "torsion" for restraint in items[0].restraints)
+
+
+def test_membrane_expand_adds_protein_stereo_beside_lipid_restraints(
+        tmp_path, monkeypatch):
+    traj = _thr_ala_trajectory()
+    md_name = str(tmp_path / "solvated.pdb")
+
+    def _load(filename):
+        assert str(filename) == md_name
+        return traj
+
+    monkeypatch.setattr(stage_procedures.mdtraj, "load", _load)
+    _patch_protein_mapping(monkeypatch, traj.n_atoms)
+    monkeypatch.setattr(
+        stage_procedures.membrane_utils,
+        "identify_lipid_atoms",
+        lambda solvated: {
+            "phosphorus": [0],
+            "cis_double_bonds": [(0, 1, 2, 3)],
+            "glycerol_impropers": [(1, 2, 3, 4)],
+        },
+    )
+    proc = stage_procedures.Equilibration_membrane_stage_procedure(
+        name="membrane_equil",
+        align_selection_str="not element H",
+        schedule=[_lipid_row(
+            ca_chirality_force_constant=5.0,
+            cb_chirality_force_constant=6.0,
+            trans_peptide_force_constant=7.0,
+            heat_ramp_start=None,
+        )],
+    )
+    item = proc.expand(_FakeCtx(tmp_path, md_name))[0][1]
+    assert any(restraint.type == "z" for restraint in item.restraints)
+    torsions = {
+        restraint.force_constant: restraint
+        for restraint in item.restraints if restraint.type == "torsion"}
+    assert torsions[3.5].torsion_values == [0.0]
+    assert torsions[4.5].torsion_values
+    assert torsions[5.0].torsion_values == [
+        protein_geometry.CHIRALITY_THETA0] * 2
+    assert torsions[6.0].torsion_values == [protein_geometry.CHIRALITY_THETA0]
+    assert torsions[7.0].torsion_values == [protein_geometry.TRANS_PEPTIDE_THETA0]
+
+
+def test_membrane_expand_omits_protein_stereo_when_force_constants_are_zero(
+        tmp_path, monkeypatch):
+    traj = _thr_ala_trajectory()
+    md_name = str(tmp_path / "solvated.pdb")
+    monkeypatch.setattr(
+        stage_procedures.mdtraj, "load", lambda filename: traj)
+    _patch_protein_mapping(monkeypatch, traj.n_atoms)
+    monkeypatch.setattr(
+        stage_procedures.membrane_utils,
+        "identify_lipid_atoms",
+        lambda solvated: {
+            "phosphorus": [0],
+            "cis_double_bonds": [(0, 1, 2, 3)],
+            "glycerol_impropers": [(1, 2, 3, 4)],
+        },
+    )
+    proc = stage_procedures.Equilibration_membrane_stage_procedure(
+        name="membrane_equil",
+        align_selection_str="not element H",
+        schedule=[_lipid_row(
+            ca_chirality_force_constant=0.0,
+            cb_chirality_force_constant=0.0,
+            trans_peptide_force_constant=0.0,
+            heat_ramp_start=None,
+        )],
+    )
+    item = proc.expand(_FakeCtx(tmp_path, md_name))[0][1]
+    torsions = [
+        restraint for restraint in item.restraints if restraint.type == "torsion"]
+    assert {restraint.force_constant for restraint in torsions} == {3.5, 4.5}
+
+
+def test_default_equilibration_schedules_keep_protein_stereo_on():
+    stereo_keys = (
+        "ca_chirality_force_constant",
+        "cb_chirality_force_constant",
+        "trans_peptide_force_constant",
+    )
+    globular_expected = [2092.0, 2092.0, 836.8, 836.8, 418.4, 418.4, 209.2]
+    for row, expected in zip(
+            stage_procedures.DEFAULT_GLOBULAR_EQUIL_SCHEDULE,
+            globular_expected):
+        assert [row[key] for key in stereo_keys] == [expected, expected, expected]
+    membrane_expected = [
+        2092.0, 836.8, 836.8, 836.8, 418.4, 418.4, 209.2, 209.2]
+    for row, expected in zip(
+            stage_procedures.DEFAULT_MEMBRANE_EQUIL_SCHEDULE,
+            membrane_expected):
+        assert [row[key] for key in stereo_keys] == [expected, expected, expected]
+    last = stage_procedures.DEFAULT_MEMBRANE_EQUIL_SCHEDULE[-1]
+    assert last["cis_double_bonds_force_constant"] == 0.0
+    assert last["glycerol_impropers_force_constant"] == 0.0
+
+
 def test_equilibration_co_schedules_later_rows_with_predecessor():
     equil = stage_procedures.Equilibration_globular_stage_procedure(
         name="equilibration",
@@ -436,3 +619,165 @@ def test_equilibration_co_schedules_later_rows_with_predecessor():
     policy = stage_procedures.build_stage_policy_map(equil)
     assert policy["heat"].co_schedule_with is None
     assert policy["relax"].co_schedule_with == "predecessor"
+
+
+def _state_reporter(item):
+    reporters = prepare_module._default_md_reporters(item)
+    states = [reporter for reporter in reporters if reporter.type == "state"]
+    assert len(states) == 1
+    return states[0]
+
+
+def test_globular_expand_defaults_position_and_component_state_reporters(
+        tmp_path, monkeypatch):
+    md_traj = _trajectory(
+        [("A", [("ALA", 1, [_atom("CA", mdtraj.element.carbon)])])],
+        [[[0.0, 0.0, 0.0]]],
+    )
+    items, _ctx = _expand_globular(
+        tmp_path, monkeypatch, md_traj, [_globular_row()])
+    item = items[0]
+    assert item.position_reporter_interval == 10000
+    assert item.state_reporter_interval == 1000
+    assert item.state_reporter_profile == "equilibration"
+    assert item.membrane_selection_name is None
+
+
+def test_seeding_expand_uses_the_standard_state_reporter(tmp_path):
+    proc = stage_procedures.Seeding_stage_procedure(
+        name="metadynamics",
+        cv_names=["distance"],
+        include_logistic_stage=False,
+    )
+    item = proc.expand(_FakeCtx(tmp_path, tmp_path / "solvated.pdb"))[0][1]
+    assert item.position_reporter_interval is None
+    assert item.state_reporter_interval == 1000
+    assert item.state_reporter_profile == "standard"
+
+
+def test_membrane_expand_reports_thickness_from_a_member(
+        tmp_path, monkeypatch):
+    traj = _thr_ala_trajectory()
+    md_name = str(tmp_path / "solvated.pdb")
+    monkeypatch.setattr(stage_procedures.mdtraj, "load", lambda filename: traj)
+    _patch_protein_mapping(monkeypatch, traj.n_atoms)
+    ctx = _FakeCtx(tmp_path, md_name)
+    ctx.selections["molecular_dynamics"]["membrane"] = [0, 1, 2]
+    proc = stage_procedures.Equilibration_membrane_stage_procedure(
+        name="membrane_equil",
+        align_selection_str="not element H",
+        membrane_member_name="membrane",
+        schedule=[_lipid_row(
+            phosphorus_atoms_force_constant=0.0,
+            cis_double_bonds_force_constant=0.0,
+            glycerol_impropers_force_constant=0.0,
+            heat_ramp_start=None,
+        )],
+    )
+    item = proc.expand(ctx)[0][1]
+    assert item.state_reporter_profile == "membrane"
+    assert item.membrane_selection_name == "membrane"
+    assert item.position_reporter_interval == 10000
+
+
+def test_membrane_expand_omits_thickness_without_a_member(
+        tmp_path, monkeypatch):
+    traj = _thr_ala_trajectory()
+    md_name = str(tmp_path / "solvated.pdb")
+    monkeypatch.setattr(stage_procedures.mdtraj, "load", lambda filename: traj)
+    _patch_protein_mapping(monkeypatch, traj.n_atoms)
+    proc = stage_procedures.Equilibration_membrane_stage_procedure(
+        name="membrane_equil",
+        align_selection_str="not element H",
+        schedule=[_lipid_row(
+            phosphorus_atoms_force_constant=0.0,
+            cis_double_bonds_force_constant=0.0,
+            glycerol_impropers_force_constant=0.0,
+            heat_ramp_start=None,
+        )],
+    )
+    item = proc.expand(_FakeCtx(tmp_path, md_name))[0][1]
+    assert item.state_reporter_profile == "membrane"
+    assert item.membrane_selection_name is None
+
+
+def test_membrane_expand_rejects_a_missing_or_empty_member(tmp_path, monkeypatch):
+    traj = _thr_ala_trajectory()
+    md_name = str(tmp_path / "solvated.pdb")
+    monkeypatch.setattr(stage_procedures.mdtraj, "load", lambda filename: traj)
+    _patch_protein_mapping(monkeypatch, traj.n_atoms)
+    missing = stage_procedures.Equilibration_membrane_stage_procedure(
+        name="membrane_equil",
+        membrane_member_name="membrane",
+        schedule=[_lipid_row(heat_ramp_start=None)],
+    )
+    with pytest.raises(ValueError, match="membrane_member_name"):
+        missing.expand(_FakeCtx(tmp_path, md_name))
+    empty = _FakeCtx(tmp_path, md_name)
+    empty.selections["molecular_dynamics"]["membrane"] = []
+    with pytest.raises(ValueError, match="membrane_member_name"):
+        missing.expand(empty)
+
+
+def test_default_md_reporters_write_a_standard_state_file():
+    state = _state_reporter(stage_procedures.MD_stage_item(name="mmvt"))
+    assert state.to_stdout is False
+    assert state.interval == 1000
+    assert state.name == "mmvt_state_reporter"
+    assert state.step is True
+    assert state.potential_energy is True
+    assert state.kinetic_energy is True
+    assert state.temperature is True
+    assert state.volume is True
+    assert state.total_energy is False
+    assert state.bond_energy is False
+    assert state.angle_energy is False
+    assert state.dihedral_energy is False
+    assert state.nonbonded_energy is False
+    assert state.xy_area is False
+    assert state.membrane_selection is None
+
+
+def test_default_md_reporters_equilibration_adds_component_energies():
+    state = _state_reporter(stage_procedures.MD_stage_item(
+        name="equil_stage_1",
+        state_reporter_profile="equilibration",
+        state_reporter_interval=2500,
+    ))
+    assert state.interval == 2500
+    assert state.to_stdout is False
+    assert state.total_energy is True
+    assert state.bond_energy is True
+    assert state.angle_energy is True
+    assert state.dihedral_energy is True
+    assert state.nonbonded_energy is True
+    assert state.kinetic_energy is True
+    assert state.xy_area is False
+
+
+def test_default_md_reporters_membrane_adds_xy_area_and_member_selection():
+    state = _state_reporter(stage_procedures.MD_stage_item(
+        name="equil_stage_1",
+        state_reporter_profile="membrane",
+        membrane_selection_name="membrane",
+    ))
+    assert state.xy_area is True
+    assert state.dihedral_energy is True
+    assert state.membrane_selection == "membrane"
+    assert state.to_stdout is False
+
+
+def test_trypsin_examples_set_state_and_position_intervals():
+    examples = (
+        Path(__file__).resolve().parents[3]
+        / "examples" / "trypsin_benzamidine")
+    for name in (
+            "seekrflow.json", "seekrflow_remote.json", "seekrflow_espaloma.json"):
+        procedure = json.loads((examples / name).read_text())["workflow"]["procedure"]
+        assert procedure["state_reporter_interval"] == 1000
+        by_name = {child["name"]: child for child in procedure["procedures"]}
+        assert by_name["equilibration"]["position_reporter_interval"] == 10000
+        assert by_name["equilibration"]["state_reporter_interval"] == 1000
+        for child_name in ("metadynamics", "MMVT", "bd"):
+            assert by_name[child_name]["state_reporter_interval"] == 1000
+            assert by_name[child_name]["position_reporter_interval"] is None

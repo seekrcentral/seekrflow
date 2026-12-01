@@ -31,6 +31,34 @@ _METHANE_PDB = textwrap.dedent("""
     """).strip() + "\n"
 
 
+def test_titratable_residue_selection_keeps_his_asp_glu(tmp_path):
+    pdb = tmp_path / "titrate.pdb"
+    pdb.write_text(textwrap.dedent("""
+        ATOM      1  N   LYS A  33       0.000   0.000   0.000  1.00  0.00           N
+        ATOM      2  CA  LYS A  33       1.500   0.000   0.000  1.00  0.00           C
+        ATOM      3  N   HIS A  84       0.000   3.000   0.000  1.00  0.00           N
+        ATOM      4  CA  HIS A  84       1.500   3.000   0.000  1.00  0.00           C
+        ATOM      5  N   ASP A 125       0.000   6.000   0.000  1.00  0.00           N
+        ATOM      6  CA  ASP A 125       1.500   6.000   0.000  1.00  0.00           C
+        ATOM      7  N   GLU B   7       0.000   9.000   0.000  1.00  0.00           N
+        ATOM      8  CA  GLU B   7       1.500   9.000   0.000  1.00  0.00           C
+        ATOM      9  N   CYS A  50       0.000  12.000   0.000  1.00  0.00           N
+        END
+        """).strip() + "\n")
+    assert parameterize_structures.titratable_residue_selection(str(pdb)) == (
+        "A:84,A:125,B:7")
+
+
+def test_titratable_residue_selection_matches_nothing_without_targets(tmp_path):
+    pdb = tmp_path / "lys_only.pdb"
+    pdb.write_text(textwrap.dedent("""
+        ATOM      1  N   LYS A  33       0.000   0.000   0.000  1.00  0.00           N
+        END
+        """).strip() + "\n")
+    assert parameterize_structures.titratable_residue_selection(str(pdb)) == (
+        "A:99999")
+
+
 def test_describe_pdb_chains_counts_each_chain(tmp_path):
     pdb = tmp_path / "two_chain.pdb"
     pdb.write_text(_TWO_CHAIN_PDB)

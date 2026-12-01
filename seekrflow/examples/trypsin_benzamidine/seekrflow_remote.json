@@ -54,11 +54,13 @@
         "procedure": {
             "name": "procedure",
             "position_reporter_interval": null,
+            "state_reporter_interval": 1000,
             "type": "composite",
             "procedures": [
                 {
                     "name": "equilibration",
-                    "position_reporter_interval": null,
+                    "position_reporter_interval": 10000,
+                    "state_reporter_interval": 1000,
                     "type": "equilibration_globular",
                     "reference_structure_filename": "protein_ligand.pdb",
                     "align_selection_str": "protein and not type H"
@@ -66,6 +68,7 @@
                 {
                     "name": "metadynamics",
                     "position_reporter_interval": null,
+                    "state_reporter_interval": 1000,
                     "type": "seeding",
                     "method_input": {
                         "type": "metadynamics",
@@ -84,6 +87,7 @@
                 {
                     "name": "MMVT",
                     "position_reporter_interval": null,
+                    "state_reporter_interval": 1000,
                     "type": "mmvt",
                     "ensemble": "NVT",
                     "number_of_steps": 1000000,
@@ -92,6 +96,7 @@
                 {
                     "name": "bd",
                     "position_reporter_interval": null,
+                    "state_reporter_interval": 1000,
                     "type": "bd",
                     "n_trajectories_per_output": 1000,
                     "n_steps_per_output": 100000,
@@ -105,7 +110,7 @@
                 "system": {
                     "parameters_topology": {
                         "type": "OpenMM_system",
-                        "system_filename": "work/parameterize/complex_system.xml",
+                        "system_filename": "work/parameterize/complex_system.xml"
                     },
                     "solvated_pdb": "work/parameterize/complex_solvent.pdb"
                 },

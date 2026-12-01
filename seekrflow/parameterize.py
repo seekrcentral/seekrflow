@@ -15,7 +15,6 @@ from shutil import copyfile
 
 import mdtraj
 import numpy as np
-import parmed
 import openmm.unit as unit
 
 import seekrflow.modules.base as base
@@ -135,25 +134,43 @@ def _component_sdf_filename(component_name: str) -> str:
     return f"{component_name}.sdf"
 
 
-def _write_protein_pdb(traj, indices, out_path, source_pdb) -> list[int]:
+def _molecule_key(residue):
     """
-    Write a protein component with every atom of the selected residues and
-    the SEQRES records for those chains.
+    Identity of the molecule that owns ``residue``.
 
-    A CA-only selector still yields full residues. MDTraj keeps resSeq;
-    ParmEd's PDB writer would renumber and drop SEQRES, so PDBFixer would
-    not see the missing loops.
+    A protein molecule is every backbone residue on one chain, including a
+    numbering gap, plus an ACE or NME cap on that same chain. A water or any
+    other residue is its own molecule.
     """
-    selected = {traj.topology.atom(int(i)).residue for i in indices}
-    keep = set(selected)
-    for chain in {residue.chain for residue in selected}:
-        numbers = [int(residue.resSeq) for residue in selected if residue.chain is chain]
-        low, high = min(numbers), max(numbers)
-        for residue in chain.residues:
-            names = {atom.name for atom in residue.atoms}
-            if low <= int(residue.resSeq) <= high and {"N", "CA", "C"} <= names:
-                keep.add(residue)
-    indices = [atom.index for atom in traj.topology.atoms if atom.residue in keep]
+    if residue.name in ("ACE", "NME"):
+        return ("protein", id(residue.chain))
+    names = {atom.name for atom in residue.atoms}
+    if {"N", "CA", "C"} <= names:
+        return ("protein", id(residue.chain))
+    if residue.name in ("HOH", "WAT"):
+        return ("water", id(residue))
+    return ("other", id(residue))
+
+
+def _molecules(traj):
+    """
+    Atom indices of each molecule, in topology order, and the molecule that
+    owns each atom.
+    """
+    groups = {}
+    owner = {}
+    for atom in traj.topology.atoms:
+        key = _molecule_key(atom.residue)
+        groups.setdefault(key, []).append(atom.index)
+        owner[atom.index] = key
+    return groups, owner
+
+
+def _write_component_pdb(traj, indices, out_path, source_pdb) -> None:
+    """
+    Write ``indices`` and the SEQRES records for the chains those atoms
+    belong to. MDTraj keeps resSeq, which PDBFixer needs along with SEQRES.
+    """
     traj.atom_slice(indices).save(out_path)
     chain_ids = []
     for index in indices:
@@ -165,15 +182,15 @@ def _write_protein_pdb(traj, indices, out_path, source_pdb) -> list[int]:
         for line in handle:
             if line.startswith("SEQRES") and len(line) > 11 and line[11] in chain_ids:
                 records.append(line if line.endswith("\n") else line + "\n")
-    if records:
-        with open(out_path) as handle:
-            lines = handle.readlines()
-        at = next((i for i, line in enumerate(lines)
-                   if line.startswith(("ATOM", "HETATM"))), len(lines))
-        lines[at:at] = records
-        with open(out_path, "w") as handle:
-            handle.writelines(lines)
-    return indices
+    if not records:
+        return
+    with open(out_path) as handle:
+        lines = handle.readlines()
+    at = next((i for i, line in enumerate(lines)
+               if line.startswith(("ATOM", "HETATM"))), len(lines))
+    lines[at:at] = records
+    with open(out_path, "w") as handle:
+        handle.writelines(lines)
 
 
 def make_small_molecule_sdf_from_pdb(
@@ -197,31 +214,38 @@ def split_components(
         complex_pdb_filename: str,
         ) -> dict[str, list[int]]:
     """
-    Split the complex PDB into one PDB per Workflow component. Returns
-    resolved component name -> atom indices (in the complex).
+    Split the complex PDB into one PDB per Workflow component.
+
+    A member selection decides which molecules participate. Each molecule a
+    selection touches is written in full, once. A molecule no selection
+    touches is left out. Returns resolved component name -> atom indices
+    in the complex.
     """
     traj = mdtraj.load(complex_pdb_filename)
-    full_structure = parmed.load_file(complex_pdb_filename, skip_bonds=True)
+    groups, owner = _molecules(traj)
     resolved: dict[str, list[int]] = {}
     ligand_residues: dict[str, tuple[str, int]] = {}
     members = seekrflow.workflow.components.members
     assert len(members) > 0, \
         "Workflow.components.members must be non-empty to parameterize."
+    kept = set()
     for member in members:
-        indices = member.resolve(traj)
-        assert len(indices) > 0, \
+        selected = [int(index) for index in member.resolve(traj)]
+        assert len(selected) > 0, \
             f"Component '{member.name}' resolved to no atoms."
+        indices = []
+        for index in selected:
+            key = owner[index]
+            if key in kept:
+                continue
+            kept.add(key)
+            indices.extend(groups[key])
+        resolved[member.name] = indices
+        if not indices:
+            continue
         out_path = os.path.join(
             param_directory, _component_pdb_filename(member.name))
-        if isinstance(member, components_module.Protein_component):
-            indices = _write_protein_pdb(
-                traj, indices, out_path, complex_pdb_filename)
-        else:
-            # ParmEd uses 1-based atom numbers in selection strings.
-            selection = "@" + ",".join(str(i + 1) for i in indices)
-            piece = full_structure[selection]
-            piece.save(str(out_path), overwrite=True)
-        resolved[member.name] = indices
+        _write_component_pdb(traj, indices, out_path, complex_pdb_filename)
         if isinstance(member, components_module.Small_molecule_component):
             ligand_residues[member.name] = _selected_ligand_residue(
                 traj, indices, member.name)
@@ -248,7 +272,30 @@ def _apply_protein_fixer_pdb2pqr(
         pdb_out = output_basename + "_pdb2pqr.pdb"
         parameterizer.pdb2pqr_settings.run(latest, pqr_out, pdb_out)
         latest = pdb_out
+    _rename_ace_hydrogens(latest)
     return latest
+
+
+def _rename_ace_hydrogens(pdb_path: str) -> None:
+    """
+    Amber ff14SB names the ACE methyl hydrogens HH31, HH32, and HH33.
+    PDBFixer names them H1, H2, and H3, and pdb2pqr leaves an ACE cap alone.
+    """
+    rename = {"H1": "HH31", "H2": "HH32", "H3": "HH33"}
+    with open(pdb_path) as handle:
+        lines = handle.readlines()
+    rewritten = []
+    for line in lines:
+        if line.startswith(("ATOM", "HETATM")) and line[17:20] == "ACE":
+            atom_name = line[12:16].strip()
+            if atom_name == "H":
+                continue
+            if atom_name in rename:
+                line = line[:12] + f"{rename[atom_name]:<4s}" + line[16:]
+        rewritten.append(line)
+    if rewritten != lines:
+        with open(pdb_path, "w") as handle:
+            handle.writelines(rewritten)
 
 def _add_missing_hydrogens(
         input_pdb: str,
