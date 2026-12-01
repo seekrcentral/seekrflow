@@ -340,6 +340,9 @@ class MD_stage_item(Stage_item_base):
     position_reporter_interval: int | None = field(
         default=None,
         validator=validators.optional(validators.instance_of(int)))
+    position_reporter_extension: str = field(
+        default="dcd",
+        validator=validators.in_(["dcd", "xtc", "pdb"]))
     state_reporter_interval: int = field(
         default=1000,
         validator=[validators.instance_of(int), validators.gt(0)])
@@ -755,6 +758,9 @@ class Stage_procedure_base:
     position_reporter_interval: int | None = field(
         default=None,
         validator=validators.optional(validators.instance_of(int)))
+    position_reporter_extension: str = field(
+        default="dcd",
+        validator=validators.in_(["dcd", "xtc", "pdb"]))
     state_reporter_interval: int = field(
         default=1000,
         validator=[validators.instance_of(int), validators.gt(0)])
@@ -1108,6 +1114,7 @@ class Equilibration_globular_stage_procedure(Stage_procedure_base):
                     number_of_steps=number_of_steps),
                 timestep=float(row["timestep"]),
                 position_reporter_interval=self.position_reporter_interval,
+                position_reporter_extension=self.position_reporter_extension,
                 state_reporter_interval=self.state_reporter_interval,
                 state_reporter_profile="equilibration",
                 ))
@@ -1372,6 +1379,7 @@ class Equilibration_membrane_stage_procedure(Stage_procedure_base):
                     number_of_steps=number_of_steps),
                 timestep=float(row["timestep"]),
                 position_reporter_interval=self.position_reporter_interval,
+                position_reporter_extension=self.position_reporter_extension,
                 state_reporter_interval=self.state_reporter_interval,
                 state_reporter_profile="membrane",
                 membrane_selection_name=membrane_selection_name,
@@ -1518,6 +1526,7 @@ class Seeding_stage_procedure(Stage_procedure_base):
             completion=completion_criteria,
             reporter_name=reporter_name,
             position_reporter_interval=self.position_reporter_interval,
+            position_reporter_extension=self.position_reporter_extension,
             state_reporter_interval=self.state_reporter_interval,
         )
         if self.include_logistic_stage:
@@ -1569,6 +1578,7 @@ class MMVT_stage_procedure(Stage_procedure_base):
             completion=Number_of_steps_completion_spec(
                 number_of_steps=self.number_of_steps),
             position_reporter_interval=self.position_reporter_interval,
+            position_reporter_extension=self.position_reporter_extension,
             state_reporter_interval=self.state_reporter_interval,
         )
         return _chain([mmvt_stage], input_stage_name)
@@ -1692,6 +1702,7 @@ class RAMD_stage_procedure(Stage_procedure_base):
             completion=Number_of_steps_completion_spec(
                 number_of_steps=number_of_equil_steps),
             position_reporter_interval=self.starting_structure_interval,
+            position_reporter_extension=self.position_reporter_extension,
             state_reporter_interval=self.state_reporter_interval,
             enforce_periodic_box=False,
             )
@@ -1714,6 +1725,7 @@ class RAMD_stage_procedure(Stage_procedure_base):
                 cv_value=self.escape_distance,
             ),
             position_reporter_interval=self.position_reporter_interval,
+            position_reporter_extension=self.position_reporter_extension,
             state_reporter_interval=self.state_reporter_interval,
         )
         return _chain([sampling_stage, logistic_stage, ramd_stage], input_stage_name)

@@ -301,6 +301,7 @@ def _default_md_reporters(item: typing.Any) -> list:
     if item.position_reporter_interval is not None:
         position_reporter = Position_reporter_input()
         position_reporter.interval = item.position_reporter_interval
+        position_reporter.extension = item.position_reporter_extension
         position_reporter.name = item.get_position_reporter_name()
         position_reporter.atom_subset = None
         position_reporter.enforce_periodic_box = item.enforce_periodic_box
