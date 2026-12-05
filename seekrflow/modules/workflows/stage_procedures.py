@@ -761,6 +761,8 @@ class Stage_procedure_base:
     position_reporter_extension: str = field(
         default="dcd",
         validator=validators.in_(["dcd", "xtc", "pdb"]))
+    checkpoint_interval: int = field(
+        default=25000, validator=validators.instance_of(int))
     state_reporter_interval: int = field(
         default=1000,
         validator=[validators.instance_of(int), validators.gt(0)])
@@ -1108,6 +1110,7 @@ class Equilibration_globular_stage_procedure(Stage_procedure_base):
                 name=row["name"],
                 run_minimization=bool(row.get("run_minimization", False)),
                 ensemble=row["ensemble"],
+                checkpoint_interval=self.checkpoint_interval,
                 sampling=sampling,
                 restraints=restraints,
                 completion=Number_of_steps_completion_spec(
@@ -1373,6 +1376,7 @@ class Equilibration_membrane_stage_procedure(Stage_procedure_base):
                 name=row["name"],
                 run_minimization=bool(row.get("run_minimization", False)),
                 ensemble=row["ensemble"],
+                checkpoint_interval=self.checkpoint_interval,
                 sampling=sampling,
                 restraints=restraints,
                 completion=Number_of_steps_completion_spec(
@@ -1522,6 +1526,7 @@ class Seeding_stage_procedure(Stage_procedure_base):
             run_minimization=self.run_minimization,
             scope="unpartitioned",
             ensemble=self.ensemble,
+            checkpoint_interval=self.checkpoint_interval,
             sampling=sampling,
             completion=completion_criteria,
             reporter_name=reporter_name,
@@ -1698,6 +1703,7 @@ class RAMD_stage_procedure(Stage_procedure_base):
             name=sampling_name,
             run_minimization=self.run_minimization,
             ensemble=self.ensemble,
+            checkpoint_interval=self.checkpoint_interval,
             sampling=equil_sampling,
             completion=Number_of_steps_completion_spec(
                 number_of_steps=number_of_equil_steps),
@@ -1717,6 +1723,7 @@ class RAMD_stage_procedure(Stage_procedure_base):
             name=ramd_name,
             scope="unpartitioned",
             ensemble=self.ensemble,
+            checkpoint_interval=self.checkpoint_interval,
             sampling=ramd_sampling,
             completion=CV_value_attained_completion_spec(
                 eval_interval=self.steps_per_update,

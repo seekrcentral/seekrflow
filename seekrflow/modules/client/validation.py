@@ -290,6 +290,8 @@ def _apply_placement_fields(
         base = accumulator.get(
             "dispatch", stage_procedures_module.Dispatch())
         accumulator["dispatch"] = base.merged_with(placement.dispatch)
+    if placement.time_policy is not None:
+        accumulator["time_policy"] = placement.time_policy
 
 def _resolve_time_policy_fields(
         *,

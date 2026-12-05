@@ -120,6 +120,29 @@ class Remote_interface_local_shell(Remote_interface_base):
     )
 
 @define
+class Remote_interface_orbit(Remote_interface_base):
+    """
+    Orbit remote interface settings class.
+    """
+    type: typing.Literal["orbit"] = "orbit"
+    endpoint: str = field(
+        default="",
+        validator=validators.instance_of(str),
+    )
+    broker_url: str | None = field(
+        default=None,
+        validator=validators.optional(validators.instance_of(str)),
+    )
+    cert_path: str | None = field(
+        default=None,
+        validator=validators.optional(validators.instance_of(str)),
+    )
+    token_path: str | None = field(
+        default=None,
+        validator=validators.optional(validators.instance_of(str)),
+    )
+
+@define
 class Transfer_settings_base:
     """
     Base transfer settings class.
@@ -438,6 +461,91 @@ class Resource_remote_pbs(Resource_remote_base):
         | Remote_interface_local_shell
     ) = field(
         default=Factory(Remote_interface_globus_compute_sdk),
+    )
+    transfer_settings: (
+        Transfer_settings_rsync
+        | Transfer_settings_globus
+        | Transfer_settings_none
+    ) = field(
+        default=Factory(Transfer_settings_globus),
+    )
+
+    def __attrs_post_init__(self) -> None:
+        _validate_local_shell_transfer_none(self)
+
+@define
+class Resource_remote_orbit(Resource_remote_base):
+    """
+    Orbit resource for running the protocol.
+    """
+    type: typing.Literal["orbit_remote"] = "orbit_remote"
+    name: str = field(
+        default="",
+        validator=validators.instance_of(str),
+        )
+    remote_working_directory: str = field(
+        default="",
+        validator=validators.instance_of(str),
+        )
+    executor: str = field(
+        default="slurm",
+        validator=validators.in_(["slurm", "pbs", "lsf", "flux", "cobalt", "local"]),
+        )
+    queue: str = field(
+        default="",
+        validator=validators.instance_of(str),
+        )
+    account: str = field(
+        default="",
+        validator=validators.instance_of(str),
+        )
+    reservation: str | None = field(
+        default=None,
+        validator=validators.optional(validators.instance_of(str)),
+        )
+    nodes: int = field(
+        default=1,
+        validator=validators.instance_of(int),
+        )
+    cpus_per_task: int = field(
+        default=1,
+        validator=validators.instance_of(int),
+        )
+    gpus_per_task: int | None = field(
+        default=None,
+        validator=validators.optional(validators.instance_of(int)),
+        )
+    memory_mb: int | None = field(
+        default=None,
+        validator=validators.instance_of(int),
+        )
+    max_time_limit: str = field(
+        default="00:30:00",
+        validator=validators.instance_of(str),
+        )
+    custom_atributes: dict[str, str] = field(
+        default=Factory(dict),
+        validator=validators.instance_of(dict),
+        )
+    worker_init: str = field(
+        default="",
+        validator=validators.instance_of(str),
+        )
+    mps: int = field(
+        default=1,
+        validator=validators.instance_of(int),
+    )
+    max_concurrent_systems: int | None = field(
+        default=1,
+        validator=validators.optional(validators.and_(
+            validators.instance_of(int),
+            validators.ge(1),
+        )),
+    )
+    remote_interface: (
+        Remote_interface_orbit
+    ) = field(
+        default=Factory(Remote_interface_orbit),
     )
     transfer_settings: (
         Transfer_settings_rsync

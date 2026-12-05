@@ -39,12 +39,12 @@ class SystemRun:
     semaphore_dict: Dict[str, str] = field(validator=validators.instance_of(dict))
     force_rerun_stages: List[str] = field(validator=validators.instance_of(list))
     benchmark_stage: str | None = field(validator=validators.optional(validators.instance_of(str))) # TODO: move to stage plan?
-    telemetry_poll_interval: float = field(
-        default=DEFAULT_TELEMETRY_POLL_INTERVAL,
-        validator=validators.and_(
+    telemetry_poll_interval: float | None = field(
+        default=None,
+        validator=validators.optional(validators.and_(
             validators.instance_of(float),
             validators.gt(0.0),
-        ),
+        )),
     )
 
 @define
@@ -66,12 +66,12 @@ class RunSession:
         default="", validator=validators.instance_of(str))
     control_file: str = field(
         default="", validator=validators.instance_of(str))
-    telemetry_poll_interval: float = field(
-        default=DEFAULT_TELEMETRY_POLL_INTERVAL,
-        validator=validators.and_(
+    telemetry_poll_interval: float | None = field(
+        default=None,
+        validator=validators.optional(validators.and_(
             validators.instance_of(float),
             validators.gt(0.0),
-        ),
+        )),
     )
     limit_semaphores_by_resource: Dict[str, asyncio.Semaphore] = field(
         default={},
@@ -171,12 +171,12 @@ class Batch:
             validators.ge(1),
         ),
     )
-    telemetry_poll_interval: float = field(
-        default=DEFAULT_TELEMETRY_POLL_INTERVAL,
-        validator=validators.and_(
+    telemetry_poll_interval: float | None = field(
+        default=None,
+        validator=validators.optional(validators.and_(
             validators.instance_of(float),
             validators.gt(0.0),
-        ),
+        )),
     )
     batch_analysis: batch_analysis_structures.Batch_analysis | None \
         = field(default=None, validator=validators.optional(

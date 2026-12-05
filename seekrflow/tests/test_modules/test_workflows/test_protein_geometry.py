@@ -157,6 +157,18 @@ def test_thr_and_ile_cb_atom_order():
             theta, protein_geometry.CHIRALITY_THETA0, atol=1e-3)
 
 
+def _l_beta(ca, nitrogen, carbon):
+    """CB on the L side of a fixed N–CA–C plane."""
+    n_vec = nitrogen - ca
+    c_vec = carbon - ca
+    normal = np.cross(n_vec, c_vec)
+    normal = normal / np.linalg.norm(normal)
+    midpoint = n_vec / np.linalg.norm(n_vec) + c_vec / np.linalg.norm(c_vec)
+    in_plane = -midpoint
+    in_plane = in_plane / np.linalg.norm(in_plane) * 0.12
+    return ca + in_plane + normal * 0.08
+
+
 def _peptide_positions(separation, cis):
     ca_i = np.array([-0.12, 0.10, 0.0])
     c_i = np.zeros(3)
@@ -164,9 +176,9 @@ def _peptide_positions(separation, cis):
     y = 0.10 if cis else -0.10
     ca_j = np.array([separation + 0.12, y, 0.0])
     n_i = ca_i + np.array([0.0, 0.0, 0.10])
-    cb_i = ca_i + np.array([0.0, 0.10, 0.05])
     c_j = ca_j + np.array([0.10, 0.0, 0.05])
-    cb_j = ca_j + np.array([0.0, 0.0, 0.10])
+    cb_i = _l_beta(ca_i, n_i, c_i)
+    cb_j = _l_beta(ca_j, n_j, c_j)
     return [n_i, ca_i, c_i, cb_i, n_j, ca_j, c_j, cb_j]
 
 
@@ -229,3 +241,77 @@ def test_cis_peptide_is_restrained_and_reported(capsys):
         traj.xyz[0], result["trans_peptide"][0])
     assert abs(theta) < math.pi / 2
     assert "WARNING: non-proline cis peptide bond" in capsys.readouterr().out
+
+
+def _invert_chirality(positions):
+    return [np.array([point[0], -point[1], point[2]]) for point in positions]
+
+
+def test_inverted_ca_on_a_later_frame_is_reported(capsys):
+    l_positions = _l_ca_positions(np.zeros(3))
+    traj = _trajectory(
+        [("A", [("ALA", 1, _heavy_atoms())])],
+        [l_positions, _invert_chirality(l_positions)],
+    )
+    result = protein_geometry.identify_protein_stereo_torsions(traj)
+    assert len(result["ca_chirality"]) == 1
+    assert result["cb_chirality"] == []
+    assert result["trans_peptide"] == []
+    output = capsys.readouterr().out
+    assert (
+        "WARNING: inverted Cα chirality at ALA chain 0 resSeq 1 "
+        "on frames 1 (" in output)
+    assert "on frames 0" not in output
+    assert "on frames all" not in output
+    assert "Geometry checks failed on 1 of 2 frames: 1." in output
+
+
+def test_inverted_ca_on_every_frame_names_all_frames(capsys):
+    inverted = _invert_chirality(_l_ca_positions(np.zeros(3)))
+    traj = _trajectory(
+        [("A", [("ALA", 1, _heavy_atoms())])],
+        [inverted, inverted],
+    )
+    protein_geometry.identify_protein_stereo_torsions(traj)
+    output = capsys.readouterr().out
+    assert "on frames all 2 frames " in output
+    assert "Geometry checks failed on 2 of 2 frames: all 2 frames." in output
+
+
+def test_cis_peptide_on_a_later_frame_is_reported(capsys):
+    traj = _trajectory(
+        [("A", [
+            ("ALA", 1, _heavy_atoms()),
+            ("ALA", 2, _heavy_atoms()),
+        ])],
+        [
+            _peptide_positions(0.133, cis=False),
+            _peptide_positions(0.133, cis=True),
+        ],
+    )
+    result = protein_geometry.identify_protein_stereo_torsions(traj)
+    assert len(result["trans_peptide"]) == 1
+    output = capsys.readouterr().out
+    assert (
+        "WARNING: non-proline cis peptide bond "
+        "ALA chain 0 resSeq 1 - ALA chain 0 resSeq 2 "
+        "on frames 1 (worst omega" in output)
+    assert "Geometry checks failed on 1 of 2 frames: 1." in output
+
+
+def test_later_frame_chain_break_is_not_called_cis(capsys):
+    traj = _trajectory(
+        [("A", [
+            ("ALA", 1, _heavy_atoms()),
+            ("ALA", 2, _heavy_atoms()),
+        ])],
+        [
+            _peptide_positions(0.133, cis=False),
+            _peptide_positions(0.50, cis=True),
+        ],
+    )
+    result = protein_geometry.identify_protein_stereo_torsions(traj)
+    assert len(result["trans_peptide"]) == 1
+    output = capsys.readouterr().out
+    assert "WARNING: non-proline cis peptide bond" not in output
+    assert "Geometry checks passed on all 2 frames." in output
