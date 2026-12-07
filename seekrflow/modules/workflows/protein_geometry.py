@@ -17,10 +17,19 @@ import mdtraj
 # Ideal L improper for atom orders (CA, N, C, CB), (CB, CA, OG1, CG2),
 # and (CB, CA, CG1, CG2).
 CHIRALITY_THETA0 = math.atan(math.sqrt(2) / 2)
+# Ideal L improper for the hydrogen of the same centres: (CA, N, C, HA),
+# (CB, CA, OG1, HB) and (CB, CA, CG1, HB). The hydrogen sits where the fourth
+# heavy atom of the heavy-atom improper would be mirrored, so the sign flips.
+# Restraining only CB lets a hydrogen pushed through to the CB side (e.g. by
+# an overlap during minimization) pull CB to the D side once the CB restraint
+# is relaxed.
+HYDROGEN_CHIRALITY_THETA0 = -CHIRALITY_THETA0
 # Trans peptide ω for atom order (CA_i, C_i, N_{i+1}, CA_{i+1}).
 TRANS_PEPTIDE_THETA0 = math.pi
-# C–N distance above this is a chain break, not a peptide bond. mdtraj
-# coordinates are nanometers; a peptide bond is about 0.133 nm.
+# Without topology bonds, a C–N distance above this in frame 0 is a chain
+# break, not a peptide bond. mdtraj coordinates are nanometers; a peptide
+# bond is about 0.133 nm. With topology bonds the bond itself decides, so a
+# stretched peptide bond in a rebuilt model is still restrained.
 PEPTIDE_BOND_CUTOFF_NM = 0.18
 
 # Standard L residues plus common protonation and selenomethionine names.
@@ -41,6 +50,11 @@ _CA_ATOM_NAMES = ("CA", "N", "C", "CB")
 _CB_ATOM_NAMES = {
     "THR": ("CB", "CA", "OG1", "CG2"),
     "ILE": ("CB", "CA", "CG1", "CG2"),
+}
+_HA_ATOM_NAMES = ("CA", "N", "C", "HA")
+_CBH_ATOM_NAMES = {
+    "THR": ("CB", "CA", "OG1", "HB"),
+    "ILE": ("CB", "CA", "CG1", "HB"),
 }
 
 Torsion = tuple[int, int, int, int]
@@ -144,66 +158,77 @@ def identify_protein_stereo_torsions(
     Returns keys:
       * ``ca_chirality`` — (CA, N, C, CB) for each standard residue that
         has those atoms
+      * ``ha_chirality`` — (CA, N, C, HA) for the same residues, if HA exists
       * ``cb_chirality`` — Thr (CB, CA, OG1, CG2) and Ile (CB, CA, CG1, CG2)
+      * ``cbh_chirality`` — Thr (CB, CA, OG1, HB) and Ile (CB, CA, CG1, HB)
       * ``trans_peptide`` — (CA_i, C_i, N_{i+1}, CA_{i+1}) for non-proline
         peptide bonds
 
-    Targets are the canonical constants, not angles measured here. Every
-    frame is checked. A negative improper or a cis non-proline ω is reported
-    with its frame indices and still returned. Peptide-bond membership uses
-    the frame-0 C–N distance; a later frame at or beyond the cutoff is not
-    reported as cis.
+    Targets are the canonical constants, not angles measured here:
+    ``CHIRALITY_THETA0`` for the heavy-atom impropers,
+    ``HYDROGEN_CHIRALITY_THETA0`` for the hydrogen ones. Every frame is
+    checked. An improper on the wrong side or a cis non-proline ω is reported
+    with its frame indices and still returned.
+
+    Peptide-bond membership: if the topology has bonds, every non-proline
+    C_i–N_{i+1} bond counts, whatever its length (rebuilt models can stretch
+    a peptide bond past the cutoff in one frame, and the list is shared by all
+    frames). A topology without bonds falls back to the frame-0 C–N distance;
+    then a later frame at or beyond the cutoff is not reported as cis.
     """
     result: dict[str, list[Torsion]] = {
         "ca_chirality": [],
+        "ha_chirality": [],
         "cb_chirality": [],
+        "cbh_chirality": [],
         "trans_peptide": [],
     }
     print("Detecting protein stereochemistry torsions...")
     if solvated_mdtraj.n_atoms == 0 or solvated_mdtraj.n_frames == 0:
-        print("Created 0 Cα chirality restraints (CA-N-C-CB).")
-        print("Created 0 Cβ chirality restraints (Thr/Ile).")
-        print("Created 0 non-proline trans peptide restraints.")
+        _print_created(result)
         return result
 
     xyz = solvated_mdtraj.xyz
     n_frames = solvated_mdtraj.n_frames
     failed_frames: set[int] = set()
+
+    def add_improper(key, residue, names, label, theta0):
+        """Record one improper; warn on frames where it has the wrong sign."""
+        indices = _torsion_indices(residue, names)
+        if indices is None:
+            return False
+        result[key].append(indices)
+        theta = _dihedrals_over_frames(xyz, indices)
+        bad = np.flatnonzero(np.sign(theta) != np.sign(theta0))
+        if bad.size:
+            _record_failures(failed_frames, bad)
+            worst = float(theta[bad][np.argmax(np.abs(theta[bad]))])
+            print(
+                f"WARNING: inverted {label} chirality at "
+                f"{_residue_label(residue)} "
+                f"on frames {_format_frame_list(bad, n_frames)} "
+                f"(worst {math.degrees(worst):.1f} deg).")
+        return True
+
+    bonds = {frozenset((a.index, b.index))
+             for a, b in solvated_mdtraj.topology.bonds}
     for chain in solvated_mdtraj.topology.chains:
         residues = list(chain.residues)
         for residue in residues:
             if residue.name not in STANDARD_L_RESIDUES:
                 continue
-            ca_indices = _torsion_indices(residue, _CA_ATOM_NAMES)
-            if ca_indices is not None:
-                result["ca_chirality"].append(ca_indices)
-                theta = _dihedrals_over_frames(xyz, ca_indices)
-                bad = np.flatnonzero(theta < 0.0)
-                if bad.size:
-                    _record_failures(failed_frames, bad)
-                    worst = float(np.min(theta[bad]))
-                    print(
-                        "WARNING: inverted Cα chirality at "
-                        f"{_residue_label(residue)} "
-                        f"on frames {_format_frame_list(bad, n_frames)} "
-                        f"(worst {math.degrees(worst):.1f} deg).")
+            if add_improper("ca_chirality", residue, _CA_ATOM_NAMES, "Cα",
+                            CHIRALITY_THETA0):
+                add_improper("ha_chirality", residue, _HA_ATOM_NAMES, "Cα-H",
+                             HYDROGEN_CHIRALITY_THETA0)
             cb_names = _CB_ATOM_NAMES.get(residue.name)
             if cb_names is None:
                 continue
-            cb_indices = _torsion_indices(residue, cb_names)
-            if cb_indices is None:
-                continue
-            result["cb_chirality"].append(cb_indices)
-            theta = _dihedrals_over_frames(xyz, cb_indices)
-            bad = np.flatnonzero(theta < 0.0)
-            if bad.size:
-                _record_failures(failed_frames, bad)
-                worst = float(np.min(theta[bad]))
-                print(
-                    "WARNING: inverted Cβ chirality at "
-                    f"{_residue_label(residue)} "
-                    f"on frames {_format_frame_list(bad, n_frames)} "
-                    f"(worst {math.degrees(worst):.1f} deg).")
+            if add_improper("cb_chirality", residue, cb_names, "Cβ",
+                            CHIRALITY_THETA0):
+                add_improper("cbh_chirality", residue,
+                             _CBH_ATOM_NAMES[residue.name], "Cβ-H",
+                             HYDROGEN_CHIRALITY_THETA0)
 
         for res_i, res_j in zip(residues, residues[1:]):
             if res_i.name not in STANDARD_L_RESIDUES:
@@ -218,15 +243,19 @@ def identify_protein_stereo_torsions(
                 continue
             distances = np.linalg.norm(
                 xyz[:, c_i.index, :] - xyz[:, n_j.index, :], axis=1)
-            if float(distances[0]) >= PEPTIDE_BOND_CUTOFF_NM:
-                continue
+            if bonds:
+                if frozenset((c_i.index, n_j.index)) not in bonds:
+                    continue
+                bonded = np.ones(n_frames, dtype=bool)
+            else:
+                if float(distances[0]) >= PEPTIDE_BOND_CUTOFF_NM:
+                    continue
+                bonded = distances < PEPTIDE_BOND_CUTOFF_NM
             omega_indices = (
                 ca_i.index, c_i.index, n_j.index, ca_j.index)
             result["trans_peptide"].append(omega_indices)
             theta = _dihedrals_over_frames(xyz, omega_indices)
-            bad = np.flatnonzero(
-                (distances < PEPTIDE_BOND_CUTOFF_NM)
-                & (np.abs(theta) < math.pi / 2))
+            bad = np.flatnonzero(bonded & (np.abs(theta) < math.pi / 2))
             if bad.size:
                 _record_failures(failed_frames, bad)
                 failing = theta[bad]
@@ -238,13 +267,23 @@ def identify_protein_stereo_torsions(
                     f"(worst omega {math.degrees(worst):.1f} deg).")
 
     _print_geometry_summary(failed_frames, n_frames)
+    _print_created(result)
+    return result
+
+
+def _print_created(result: dict[str, list[Torsion]]) -> None:
     print(
         f"Created {len(result['ca_chirality'])} Cα chirality restraints "
         "(CA-N-C-CB).")
     print(
+        f"Created {len(result['ha_chirality'])} Cα-H chirality restraints "
+        "(CA-N-C-HA).")
+    print(
         f"Created {len(result['cb_chirality'])} Cβ chirality restraints "
+        "(Thr/Ile).")
+    print(
+        f"Created {len(result['cbh_chirality'])} Cβ-H chirality restraints "
         "(Thr/Ile).")
     print(
         f"Created {len(result['trans_peptide'])} non-proline trans peptide "
         "restraints.")
-    return result
