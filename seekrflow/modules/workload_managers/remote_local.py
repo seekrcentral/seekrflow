@@ -97,11 +97,12 @@ def submit_workload(
     return result
 
 # NOTE: used in fetch_unit_counts
-def run_python_snippet_workload(payload: dict):
+def run_python_snippet_workload(args: tuple[dict]):
     """
     Run a python snippet on the remote worker - return raw stdout/stderr
     """
     import shlex, pathlib, subprocess
+    payload = args[0]
     root_dir = payload["root_dir"]
     snippet = payload["snippet"]
     worker_init = payload.get("worker_init", "")
@@ -220,7 +221,7 @@ def fetch_unit_counts(
         )
     else:
         payload["root_dir"] = str(seekrflow.get_root_directory())
-        result = run_python_snippet_workload(payload)
+        result = run_python_snippet_workload((payload,))
         
     if not result.get("success"):
         raise RuntimeError(

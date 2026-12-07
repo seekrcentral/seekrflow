@@ -1710,7 +1710,7 @@ class RAMD_stage_procedure(Stage_procedure_base):
             position_reporter_interval=self.starting_structure_interval,
             position_reporter_extension=self.position_reporter_extension,
             state_reporter_interval=self.state_reporter_interval,
-            enforce_periodic_box=False,
+            enforce_periodic_box=True,
             )
         reporter_name = sampling_stage.get_position_reporter_name()
         logistic_stage = Logistic_swarm_from_reporter_stage_item(
