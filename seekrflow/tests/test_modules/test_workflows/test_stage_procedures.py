@@ -589,6 +589,44 @@ def test_membrane_expand_omits_protein_stereo_when_force_constants_are_zero(
     assert {restraint.force_constant for restraint in torsions} == {3.5, 4.5}
 
 
+def test_hydrogen_impropers_use_the_ca_and_cb_force_constants():
+    stereo = {
+        "ca_chirality": [(0, 1, 2, 3)],
+        "ha_chirality": [(0, 1, 2, 4)],
+        "cb_chirality": [(3, 0, 5, 6)],
+        "cbh_chirality": [(3, 0, 5, 7)],
+        "trans_peptide": [(0, 2, 8, 9)],
+    }
+    restraints = []
+    stage_procedures._append_protein_stereo_restraints(
+        restraints,
+        {"ca_chirality_force_constant": 1.5,
+         "cb_chirality_force_constant": 2.5,
+         "trans_peptide_force_constant": 3.5},
+        stereo)
+    by_indices = {
+        tuple(restraint.torsion_indices[0]):
+            (restraint.force_constant, restraint.torsion_values[0])
+        for restraint in restraints}
+    theta = protein_geometry.CHIRALITY_THETA0
+    h_theta = protein_geometry.HYDROGEN_CHIRALITY_THETA0
+    assert by_indices == {
+        (0, 1, 2, 3): (1.5, theta),
+        (0, 1, 2, 4): (1.5, h_theta),
+        (3, 0, 5, 6): (2.5, theta),
+        (3, 0, 5, 7): (2.5, h_theta),
+        (0, 2, 8, 9): (3.5, protein_geometry.TRANS_PEPTIDE_THETA0),
+    }
+    restraints = []
+    stage_procedures._append_protein_stereo_restraints(
+        restraints,
+        {"ca_chirality_force_constant": 0.0,
+         "cb_chirality_force_constant": 2.5},
+        stereo)
+    assert {tuple(r.torsion_indices[0]) for r in restraints} \
+        == {(3, 0, 5, 6), (3, 0, 5, 7)}
+
+
 def test_default_equilibration_schedules_keep_protein_stereo_on():
     stereo_keys = (
         "ca_chirality_force_constant",

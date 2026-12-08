@@ -315,3 +315,161 @@ def test_later_frame_chain_break_is_not_called_cis(capsys):
     output = capsys.readouterr().out
     assert "WARNING: non-proline cis peptide bond" not in output
     assert "Geometry checks passed on all 2 frames." in output
+
+
+def _with_hydrogen(positions, hydrogen):
+    """Append an HA at ``hydrogen`` to an N, CA, C, CB residue."""
+    return [*positions, hydrogen]
+
+
+def _heavy_atoms_with_ha():
+    return [*_heavy_atoms(), _atom("HA", mdtraj.element.hydrogen)]
+
+
+def test_hydrogen_chirality_target_is_the_mirror_of_the_heavy_atom_target():
+    assert protein_geometry.HYDROGEN_CHIRALITY_THETA0 \
+        == -protein_geometry.CHIRALITY_THETA0
+
+
+def test_ha_improper_of_an_ideal_l_residue_is_the_hydrogen_target(capsys):
+    l_positions = _l_ca_positions(np.zeros(3))
+    # The fourth tetrahedral direction at CA is +z. Same bond length as the
+    # other substituents, so the improper is exactly the ideal value.
+    traj = _trajectory(
+        [("A", [("ALA", 1, _heavy_atoms_with_ha())])],
+        [_with_hydrogen(l_positions, np.array([0.0, 0.0, 0.15]))],
+    )
+    result = protein_geometry.identify_protein_stereo_torsions(traj)
+    assert len(result["ha_chirality"]) == 1
+    assert _names(traj, result["ha_chirality"][0]) == ["CA", "N", "C", "HA"]
+    theta = protein_geometry._dihedral_radians(
+        traj.xyz[0], result["ha_chirality"][0])
+    np.testing.assert_allclose(
+        theta, protein_geometry.HYDROGEN_CHIRALITY_THETA0, atol=1e-3)
+    output = capsys.readouterr().out
+    assert "Geometry checks passed on all 1 frames." in output
+    assert "Created 1 Cα-H chirality restraints (CA-N-C-HA)." in output
+
+
+def test_ha_on_the_cb_side_is_reported_while_cb_is_still_l(capsys):
+    # The failure that restraining CB alone misses: HA pushed through to the
+    # CB side while CB itself is still on the L side.
+    l_positions = _l_ca_positions(np.zeros(3))
+    beta_direction = l_positions[3] / np.linalg.norm(l_positions[3])
+    traj = _trajectory(
+        [("A", [("ALA", 1, _heavy_atoms_with_ha())])],
+        [_with_hydrogen(l_positions, beta_direction * 0.109)],
+    )
+    result = protein_geometry.identify_protein_stereo_torsions(traj)
+    assert len(result["ha_chirality"]) == 1
+    output = capsys.readouterr().out
+    assert "WARNING: inverted Cα-H chirality at ALA chain 0 resSeq 1" in output
+    assert "WARNING: inverted Cα chirality" not in output
+
+
+def test_glycine_gets_no_ha_improper():
+    gly = [
+        _atom("N", mdtraj.element.nitrogen),
+        _atom("CA", mdtraj.element.carbon),
+        _atom("C", mdtraj.element.carbon),
+        _atom("HA2", mdtraj.element.hydrogen),
+        _atom("HA3", mdtraj.element.hydrogen),
+    ]
+    traj = _trajectory([("A", [("GLY", 1, gly)])], np.zeros((1, 5, 3)))
+    result = protein_geometry.identify_protein_stereo_torsions(traj)
+    assert result["ha_chirality"] == []
+
+
+def test_thr_and_ile_cb_hydrogen_atom_order_and_target():
+    bond = 0.15
+    radial = math.sqrt(8.0 / 9.0) * bond
+    z = -bond / 3.0
+
+    def _placed(phi_deg):
+        phi = math.radians(phi_deg)
+        return np.array([
+            radial * math.cos(phi), radial * math.sin(phi), z])
+
+    # Same Cβ as test_thr_and_ile_cb_atom_order; HB on the free +z vertex.
+    for resname, substituent, element in (
+            ("THR", "OG1", mdtraj.element.oxygen),
+            ("ILE", "CG1", mdtraj.element.carbon)):
+        names = ["N", "CA", "C", "CB", substituent, "CG2", "HB"]
+        elements = [
+            mdtraj.element.nitrogen, mdtraj.element.carbon,
+            mdtraj.element.carbon, mdtraj.element.carbon, element,
+            mdtraj.element.carbon, mdtraj.element.hydrogen]
+        positions = [
+            np.array([0.30, 0.20, 0.10]), _placed(120.0),
+            np.array([0.30, -0.20, 0.10]), np.zeros(3), _placed(0.0),
+            _placed(240.0), np.array([0.0, 0.0, bond])]
+        traj = _trajectory(
+            [("A", [(resname, 1, list(zip(names, elements)))])],
+            [positions],
+        )
+        result = protein_geometry.identify_protein_stereo_torsions(traj)
+        assert len(result["cbh_chirality"]) == 1
+        assert _names(traj, result["cbh_chirality"][0]) \
+            == ["CB", "CA", substituent, "HB"]
+        theta = protein_geometry._dihedral_radians(
+            traj.xyz[0], result["cbh_chirality"][0])
+        np.testing.assert_allclose(
+            theta, protein_geometry.HYDROGEN_CHIRALITY_THETA0, atol=1e-3)
+
+
+def _bond_atoms(traj, pairs):
+    """Add topology bonds between (residue index, atom name) pairs."""
+    residues = list(traj.topology.residues)
+    for (res_a, name_a), (res_b, name_b) in pairs:
+        traj.topology.add_bond(
+            residues[res_a].atom(name_a), residues[res_b].atom(name_b))
+    return traj
+
+
+def test_stretched_peptide_bond_is_restrained_when_the_topology_bonds_it(
+        capsys):
+    # Frame 0 has C-N stretched past the cutoff (a rebuilt model can do this)
+    # and the topology bonds it, so it is a peptide bond: restrained, and a
+    # cis frame is reported even though C-N is still long.
+    traj = _trajectory(
+        [("A", [
+            ("ALA", 1, _heavy_atoms()),
+            ("ALA", 2, _heavy_atoms()),
+        ])],
+        [
+            _peptide_positions(0.186, cis=False),
+            _peptide_positions(0.186, cis=True),
+        ],
+    )
+    _bond_atoms(traj, [((0, "C"), (1, "N"))])
+    result = protein_geometry.identify_protein_stereo_torsions(traj)
+    assert len(result["trans_peptide"]) == 1
+    assert _names(traj, result["trans_peptide"][0]) == ["CA", "C", "N", "CA"]
+    output = capsys.readouterr().out
+    assert (
+        "WARNING: non-proline cis peptide bond "
+        "ALA chain 0 resSeq 1 - ALA chain 0 resSeq 2 on frames 1 (" in output)
+
+
+def test_unbonded_neighbours_are_skipped_when_the_topology_has_bonds():
+    # Residues 1-2 are bonded; residues 2-3 are close but the topology has no
+    # C-N bond between them (a chain break in one chain): not restrained.
+    first = _peptide_positions(0.133, cis=False)
+    # Residue 3's N sits 0.133 nm from residue 2's C.
+    third = _shift(
+        first[4:], first[6] - first[4] + np.array([0.133, 0.0, 0.0]))
+    traj = _trajectory(
+        [("A", [
+            ("ALA", 1, _heavy_atoms()),
+            ("ALA", 2, _heavy_atoms()),
+            ("ALA", 3, _heavy_atoms()),
+        ])],
+        [first + third],
+    )
+    _bond_atoms(traj, [((0, "C"), (1, "N"))])
+    distance = np.linalg.norm(traj.xyz[0, 6] - traj.xyz[0, 8])
+    assert distance < protein_geometry.PEPTIDE_BOND_CUTOFF_NM
+    result = protein_geometry.identify_protein_stereo_torsions(traj)
+    assert len(result["trans_peptide"]) == 1
+    donor = traj.topology.atom(result["trans_peptide"][0][1]).residue
+    assert donor.resSeq == 1

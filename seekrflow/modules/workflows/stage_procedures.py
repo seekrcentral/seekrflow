@@ -895,14 +895,21 @@ def _append_protein_stereo_restraints(
     """
     Append canonical Cα, Thr/Ile Cβ, and non-proline trans-peptide torsions.
 
-    A missing or zero force constant omits that restraint, including when a
-    custom schedule does not define the key.
+    The hydrogen impropers of the same centres (CA-N-C-HA, Thr/Ile Cβ-H) use
+    the Cα and Cβ force constants: they are part of the same chirality
+    restraint, so schedules need no extra keys. A missing or zero force
+    constant omits that restraint, including when a custom schedule does not
+    define the key.
     """
     groups = (
         ("ca_chirality_force_constant", "ca_chirality",
          protein_geometry.CHIRALITY_THETA0),
+        ("ca_chirality_force_constant", "ha_chirality",
+         protein_geometry.HYDROGEN_CHIRALITY_THETA0),
         ("cb_chirality_force_constant", "cb_chirality",
          protein_geometry.CHIRALITY_THETA0),
+        ("cb_chirality_force_constant", "cbh_chirality",
+         protein_geometry.HYDROGEN_CHIRALITY_THETA0),
         ("trans_peptide_force_constant", "trans_peptide",
          protein_geometry.TRANS_PEPTIDE_THETA0),
     )
