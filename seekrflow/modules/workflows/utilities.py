@@ -19,8 +19,13 @@ d3to1 = {'CYS': 'C', 'ASP': 'D', 'SER': 'S', 'GLN': 'Q', 'LYS': 'K',
  'GLY': 'G', 'HIS': 'H', 'LEU': 'L', 'ARG': 'R', 'TRP': 'W', 
  'ALA': 'A', 'VAL':'V', 'GLU': 'E', 'TYR': 'Y', 'MET': 'M'}
 
-OPEN_GAP_SCORE = -10.0
-EXTEND_GAP_SCORE = -0.5
+# Identity alignment. A mismatch costs the same as opening a gap, so a run of
+# different residues is left unmatched. Extending a gap is cheap, so a long
+# missing stretch still aligns on both flanks. Terminal gaps are free.
+MATCH_SCORE = 1.0
+MISMATCH_SCORE = -2.0
+OPEN_GAP_SCORE = -2.0
+EXTEND_GAP_SCORE = -0.1
 END_OPEN_GAP_SCORE = 0.0
 END_EXTEND_GAP_SCORE = 0.0
 
@@ -94,6 +99,8 @@ def align_sequence_from_mdtraj(
     traj2_sequence = "".join(traj2_seq_list)
 
     aligner = Align.PairwiseAligner()
+    aligner.match_score = MATCH_SCORE
+    aligner.mismatch_score = MISMATCH_SCORE
     aligner.open_gap_score = OPEN_GAP_SCORE
     aligner.extend_gap_score = EXTEND_GAP_SCORE
     aligner.open_end_gap_score = END_OPEN_GAP_SCORE
@@ -355,38 +362,43 @@ def _residue_label(residue: typing.Any) -> str:
     return f"{residue.name} chain {chain} resSeq {residue.resSeq}"
 
 
-def com_reference_groups(
-        com_ref_traj: mdtraj.Trajectory,
-        md_traj: mdtraj.Trajectory,
-        ) -> tuple[list[Com_residue_group], np.ndarray]:
-    """
-    Match every COM-file residue to one solvated residue and stack targets.
+def com_reference_groups(com_ref_traj, md_traj):
+    """Match every COM-file residue to one solvated residue and stack targets.
 
-    The match key is chain id plus ``resSeq``, in COM-file topology order.
-    Coordinates have one row per residue within each frame, so ``N`` frames
-    produce ``N`` blocks of ``n_groups`` rows.
+    The match key is chain id plus resSeq when that chain is in the solvated
+    topology. A chain id assigned by the COM file alone, such as a sliced
+    segment relabeled A or B, matches the unique solvated residue with that
+    resSeq. Coordinates have one row per residue within each frame.
     """
     if com_ref_traj.topology.n_residues == 0:
-        raise ValueError(
-            "COM reference structure contains no residues to restrain.")
+        raise ValueError("COM reference structure contains no residues to restrain.")
 
-    by_key: dict[tuple[str, int], list] = {}
+    by_key = {}
+    by_resseq = {}
+    solvated_chains = set()
     for residue in md_traj.topology.residues:
-        by_key.setdefault(_residue_key(residue), []).append(residue)
+        key = _residue_key(residue)
+        solvated_chains.add(key[0])
+        by_key.setdefault(key, []).append(residue)
+        by_resseq.setdefault(key[1], []).append(residue)
 
-    groups: list[Com_residue_group] = []
-    centers: list[np.ndarray] = []
-    seen_keys: set[tuple[str, int]] = set()
+    groups = []
+    centers = []
+    seen_keys = set()
+    seen_targets = set()
     for ref_residue in com_ref_traj.topology.residues:
-        key = _residue_key(ref_residue)
-        if key in seen_keys:
+        chain, res_seq = _residue_key(ref_residue)
+        if (chain, res_seq) in seen_keys:
             raise ValueError(
                 "COM reference residues collapse to the same identity: "
                 f"{_residue_label(ref_residue)}.")
-        seen_keys.add(key)
-        candidates = by_key.get(key, [])
-        chain, res_seq = key
-        identity = f"chain {chain or '?'} resSeq {res_seq}"
+        seen_keys.add((chain, res_seq))
+        if chain in solvated_chains:
+            candidates = by_key.get((chain, res_seq), [])
+            identity = f"chain {chain or '?'} resSeq {res_seq}"
+        else:
+            candidates = by_resseq.get(res_seq, [])
+            identity = f"resSeq {res_seq}"
         if len(candidates) != 1:
             if not candidates:
                 raise ValueError(
@@ -396,6 +408,11 @@ def com_reference_groups(
                 f"COM reference residue {_residue_label(ref_residue)} "
                 f"matches {len(candidates)} solvated residues with {identity}.")
         md_residue = candidates[0]
+        if md_residue.index in seen_targets:
+            raise ValueError(
+                "COM reference residues collapse to the same solvated residue: "
+                f"{_residue_label(ref_residue)}.")
+        seen_targets.add(md_residue.index)
         ref_atom_indices = [int(atom.index) for atom in ref_residue.atoms]
         groups.append(Com_residue_group(
             chain_id=_chain_id(md_residue),

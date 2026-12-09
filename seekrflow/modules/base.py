@@ -4,8 +4,13 @@ modules/base.py
 Base routines for seekrflow.
 """
 
+
 import os
+import sys
+import shlex
 import typing
+import importlib
+import importlib.metadata
 
 from attrs import define, field, validators
 import mdtraj
@@ -18,6 +23,58 @@ BENCHMARK_MIN_SIMULATION_LENGTH = 100000 # steps
 # runs are intentionally short (BENCHMARK_MIN_SIMULATION_LENGTH steps), so a
 # generous-but-modest fixed cap is plenty and avoids hogging queue priority.
 BENCHMARK_REMOTE_TIME_LIMIT = "00:10:00"
+
+# Seekrflow's own imports. OpenMM is a seekr dependency and is not listed.
+# The second name is the distribution when it differs from the import name.
+_DEPENDENCY_DISTRIBUTIONS: tuple[tuple[str, str], ...] = (
+    ("numpy", "numpy"),
+    ("attrs", "attrs"),
+    ("cattrs", "cattrs"),
+    ("mdtraj", "mdtraj"),
+    ("parmed", "parmed"),
+    ("rdkit", "rdkit"),
+    ("rich", "rich"),
+    ("six", "six"),
+    ("fabric", "fabric"),
+    ("networkx", "networkx"),
+    ("Bio", "biopython"),
+    ("radical.asyncflow", "radical.asyncflow"),
+    ("rhapsody", "rhapsody-py"),
+    ("opentelemetry", "opentelemetry-api"),
+)
+
+def log_invocation_metadata(
+        work_directory: str,
+        phase: str,
+        ) -> None:
+    """
+    Append Seekrflow version, Python version, and dependency versions to
+    ``work_directory/logs/seekrflow_versions.log``.
+    """
+    from seekrflow import __version__
+    log_dir = os.path.join(os.path.abspath(work_directory), "logs")
+    os.makedirs(log_dir, exist_ok=True)
+    versions: list[str] = []
+    for module_name, distribution_name in _DEPENDENCY_DISTRIBUTIONS:
+        version = None
+        try:
+            module = importlib.import_module(module_name)
+            version = getattr(module, "__version__", None)
+            if not version:
+                version = importlib.metadata.version(distribution_name)
+        except Exception:
+            version = None
+        if version:
+            versions.append(f"{module_name} {version}")
+        else:
+            versions.append(f"{module_name} not installed")
+    path = os.path.join(log_dir, "seekrflow_versions.log")
+    with open(path, "a") as f:
+        f.write(
+            f"seekrflow {__version__}; Python {sys.version.split()[0]}; "
+            f"phase {phase}; command {shlex.join(sys.argv)}\n"
+            "Dependencies: " + "; ".join(versions) + "\n")
+    return
 
 @define
 class Physical_attributes:

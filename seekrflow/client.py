@@ -14,6 +14,7 @@ from typing import List, Dict
 
 import seekr.modules.structures as seekr_structures
 
+import seekrflow.modules.base as base
 import seekrflow.modules.structures as structures
 import seekrflow.modules.client.structures as client_structures
 import seekrflow.modules.client.start as client_start
@@ -69,6 +70,10 @@ def client(
         return
 
     if instruction == "run":
+        for systemrun in session.systemrun_objects:
+            work_directory = systemrun.seekrflow.work_directory
+            if work_directory:
+                base.log_invocation_metadata(work_directory, "run")
         asyncio.run(client_run.launch_session_pipelines(session))
         perform_final_transfer = True
     elif instruction == "status":

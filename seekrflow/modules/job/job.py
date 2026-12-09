@@ -10,8 +10,10 @@ It will take a JobSpec JSON file as input and be responsible for:
 The orchestration of these tasks is handled by radical asyncflow.
 """
 
+
 import os
 import time
+import json
 import pathlib
 import asyncio
 import argparse
@@ -207,20 +209,74 @@ async def status_job_writer_loop(
             pass
     return
 
-def get_output_file_basename(
+def _anchor_prefix(anchor: int | str) -> str:
+    if anchor == "any":
+        return ""
+    return f"anchor_{anchor}_"
+
+def _next_restart_index(
+        root_dir: pathlib.Path,
         stage_name: str,
-        anchor: int | str, 
-        swarm_id: int | None, 
-        ) -> str:
-    anchor_str = ""
-    if anchor != "any":
-        anchor_str = f"anchor_{anchor}_"
+        stage_index: int,
+        anchor: int | str,
+        swarm_id: int,
+        ) -> int:
+    """
+    Next SEEKR restart index for this swarm: checkpoint restart_index + 1,
+    or 1 when no checkpoint exists.
+    """
+    stage_dir_name = f"stage_{stage_index}_{stage_name}"
+    checkpoint_name = f"checkpoint_information.swarm_{swarm_id}.json"
+    anchor_dir = None if anchor == "any" else f"anchor_{int(anchor):04d}"
+    best = None
+    for path in root_dir.rglob(checkpoint_name):
+        if path.parent.name != stage_dir_name:
+            continue
+        if anchor_dir is not None and anchor_dir not in path.parts:
+            continue
+        try:
+            with open(path, "r") as f:
+                restart_index = int(json.load(f).get("restart_index", 1))
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            continue
+        candidate = restart_index + 1
+        if best is None or candidate > best:
+            best = candidate
+    return 1 if best is None else best
 
-    swarm_id_str = ""
+def stage_log_path(
+        root_dir: str | pathlib.Path,
+        stage_name: str,
+        stage_index: int,
+        anchor: int | str,
+        swarm_id: int | None,
+        ) -> pathlib.Path:
+    """
+    Path for this launch's seekr stdout. Never returns a path that already
+    exists, so a new swarm or restart does not truncate an earlier log.
+    """
+    root_dir = pathlib.Path(root_dir)
+    log_dir = pathlib.Path(os.path.join(root_dir, "logs"))
+    log_dir.mkdir(exist_ok=True)
+    anchor_str = _anchor_prefix(anchor)
     if swarm_id is not None:
-        swarm_id_str = f"swarm_id_{swarm_id}_"
-
-    return f"{stage_name}_{anchor_str}{swarm_id_str}run.out"
+        index = _next_restart_index(
+            root_dir, stage_name, stage_index, anchor, swarm_id)
+        while True:
+            basename = (
+                f"{stage_name}_{anchor_str}swarm_{swarm_id}"
+                f"_restart_{index}_run.out")
+            path = log_dir / basename
+            if not path.exists():
+                return path
+            index += 1
+    index = 1
+    while True:
+        basename = f"{stage_name}_{anchor_str}run_{index}.out"
+        path = log_dir / basename
+        if not path.exists():
+            return path
+        index += 1
 
 async def do_job(
         job_spec: JobSpec,
@@ -256,11 +312,13 @@ async def do_job(
             group_run_units = job_spec.run_units[group_index:group_index+job_spec.concurrency]
             procs = []
             for slot, run_unit in enumerate(group_run_units):
-                output_basename = get_output_file_basename(
-                    stage_spec.stage_name, run_unit.anchor, run_unit.swarm_id)
-                output_file_path = pathlib.Path(job_spec.remote_root_dir) / "logs" \
-                    / output_basename
-                output_file_path.parent.mkdir(exist_ok=True)
+                output_file_path = stage_log_path(
+                    job_spec.remote_root_dir,
+                    stage_spec.stage_name,
+                    stage_index,
+                    run_unit.anchor,
+                    run_unit.swarm_id,
+                )
                 code = (
                     f"import seekr.modules.structures as structures;"
                     f"import seekr.run as seekr_run;"

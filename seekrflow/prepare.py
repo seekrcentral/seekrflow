@@ -7,6 +7,7 @@ Prepare a batch of seekrflow workflows.
 import os
 import argparse
 
+import seekrflow.modules.base as base
 import seekrflow.modules.structures as structures
 import seekrflow.modules.seekr_input as seekr_input
 import seekrflow.modules.client.structures as client_structures
@@ -28,6 +29,8 @@ def prepare(
             and ("*" in force_targets or batch_system.name in force_targets)
         )
         if not batch_system.skip:
+            if seekrflow.work_directory:
+                base.log_invocation_metadata(seekrflow.work_directory, "prepare")
             seekr_input.prepare_model(
                 seekrflow, force_overwrite=force_overwrite,
                 skip_checks=skip_checks)
