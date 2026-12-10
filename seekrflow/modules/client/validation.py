@@ -74,6 +74,13 @@ def _resource_compute_defaults(
             "time_limit": seconds_to_time_limit(resource.job_timeout_seconds),
             "mps": resource.mps,
         }
+    if isinstance(resource, structures.Resource_remote_orbit):
+        return {
+            "cpus": resource.cpus_per_task,
+            "memory_mb": resource.memory_mb,
+            "time_limit": resource.max_time_limit,
+            "mps": resource.mps,
+        }
     return {
         "cpus": None,
         "memory_mb": None,
@@ -350,10 +357,14 @@ def _resolve_time_policy_fields(
     return None, structures.Time_policy_adaptive(max_time_limit=resource_cap)
 
 def resource_supports_arrays(resource: structures.Resource_base | None) -> bool:
+    # NOTE: even though Orbit/PSIJ technically do not support arrays, we
+    #  want it to return True because otherwise jobs will be run serially
+    #  whereas we want PSIJ to assign different job ids instead of array
+    #  IDs.
     return isinstance(
         resource,
         (structures.Resource_remote_slurm, structures.Resource_remote_pbs, \
-            structures.Resource_cloud_aws),
+            structures.Resource_cloud_aws, structures.Resource_remote_orbit),
     )
 
 def resolve_stage_execution(

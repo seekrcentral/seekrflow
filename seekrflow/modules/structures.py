@@ -517,13 +517,13 @@ class Resource_remote_orbit(Resource_remote_base):
         )
     memory_mb: int | None = field(
         default=None,
-        validator=validators.instance_of(int),
+        validator=validators.optional(validators.instance_of(int)),
         )
     max_time_limit: str = field(
         default="00:30:00",
         validator=validators.instance_of(str),
         )
-    custom_atributes: dict[str, str] = field(
+    custom_attributes: dict[str, str] = field(
         default=Factory(dict),
         validator=validators.instance_of(dict),
         )
@@ -745,7 +745,8 @@ class Run_settings:
     resource: the machine that a protocol will run on
     """
     resources: typing.List[
-        Resource_remote_slurm | Resource_remote_pbs | Resource_cloud_aws | Resource_direct
+        Resource_remote_slurm | Resource_remote_pbs | Resource_cloud_aws \
+            | Resource_remote_orbit | Resource_direct
         ] = field(default=Factory(list),)
     # A placement with an empty ``target`` ([]) matches every stage and acts
     #  as the default; more specific (longer) targets override it.
