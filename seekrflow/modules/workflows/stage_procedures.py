@@ -990,7 +990,10 @@ class Equilibration_globular_stage_procedure(Stage_procedure_base):
             ref_mdtraj = mdtraj.load(self.reference_structure_filename)
         else:
             ref_mdtraj = mdtraj.load(ctx.md_structure_filename)
-        md_mdtraj = mdtraj.load(ctx.md_structure_filename)
+        if ctx.md_topology_filename:
+            md_mdtraj = mdtraj.load(ctx.md_structure_filename, top=ctx.md_topology_filename)
+        else:
+            md_mdtraj = mdtraj.load(ctx.md_structure_filename)
         ref_atom_indices, md_atom_indices = utilities_module\
             .obtain_md_ref_structure_map(ref_mdtraj[0], md_mdtraj[0],
                                          self.align_selection_str)

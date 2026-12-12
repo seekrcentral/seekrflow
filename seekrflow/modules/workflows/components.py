@@ -502,6 +502,7 @@ class Components:
             "molecular_dynamics.system.solvated_pdb must be set."
         result: dict[str, dict[str, list[int]]] = {}
         md_selections = self._resolve_md_selections(
+            md_settings.system.parameters_topology.mdtraj_topology_filename(),
             md_settings.system.solvated_pdb)
         result["molecular_dynamics"] = md_selections
         for settings in scale_settings:
@@ -512,14 +513,20 @@ class Components:
 
     def _resolve_md_selections(
             self,
-            pdb_filename: str,
+            topology_filename: str,
+            positions_filename: str,
+            #pdb_filename: str,
             ) -> dict[str, list[int]]:
         """
         Resolve every component and group selector against the given structure.
         Returns an ordered ``{name: [atom_index, ...]}`` mapping (members first,
         then group selectors), in molecular-dynamics atom space.
         """
-        traj = mdtraj.load(pdb_filename)
+        # traj = mdtraj.load(pdb_filename)
+        if topology_filename:
+            traj = mdtraj.load(positions_filename, top=topology_filename)
+        else:
+            traj = mdtraj.load(positions_filename)
         selections: dict[str, list[int]] = {}
         for member in self.members:
             selections[member.name] = member.resolve(traj)

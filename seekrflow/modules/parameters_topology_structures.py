@@ -60,6 +60,10 @@ class Amber_parameters_topology:
             new_md_parameters_topology.inpcrd_filename = inpcrd_basename
         new_md_parameters_topology.prmtop_filename = prmtop_basename
         return
+
+    def mdtraj_topology_filename(self) -> str:
+        """File mdtraj can use for atom names. May be a path or a basename."""
+        return self.prmtop_filename
     
     def make_parmed(
             self,
@@ -119,6 +123,10 @@ class Gromacs_parameters_topology:
         copyfile(os.path.expanduser(self.gro_filename), anchor_gro_full_path)
         new_md_parameters_topology.gro_filename = gro_basename
         return
+
+    def mdtraj_topology_filename(self) -> str:
+        """File mdtraj can use for atom names. May be a path or a basename."""
+        return self.gro_filename
     
     def make_parmed(
             self,
@@ -189,6 +197,10 @@ class Charmm_parameters_topology:
             copyfile(os.path.expanduser(param_filename), anchor_param_full_path)
             new_md_parameters_topology.param_filename_list.append(param_basename)
         return
+
+    def mdtraj_topology_filename(self) -> str:
+        """File mdtraj can use for atom names. May be a path or a basename."""
+        return self.psf_filename
     
     def make_parmed(
             self,
@@ -223,6 +235,9 @@ class Forcefield_parameters:
             member_validator=validators.instance_of(str),
             iterable_validator=validators.instance_of(list),
         ))
+    topology_filename: str = field(
+        default="", validator=validators.instance_of(str))
+    
     
     def same_parameters(
             self, 
@@ -264,6 +279,10 @@ class Forcefield_parameters:
                 forcefield_basename)
 
         return
+
+    def mdtraj_topology_filename(self) -> str:
+        """File mdtraj can use for atom names. May be a path or a basename."""
+        return self.topology_filename
     
     def make_parmed(
             self,
@@ -281,8 +300,10 @@ class Forcefield_parameters:
 @define
 class Openmm_system:
     type: typing.Literal["OpenMM_system"] = "OpenMM_system"
-    system_filename: str = field(default="",
-                                validator=validators.instance_of(str))
+    system_filename: str = field(
+        default="", validator=validators.instance_of(str))
+    topology_filename: str = field(
+        default="", validator=validators.instance_of(str))
     
     def same_parameters(
             self, 
@@ -310,6 +331,10 @@ class Openmm_system:
                    anchor_system_full_path)
           new_md_parameters_topology.system_filename = system_basename
           return
+
+    def mdtraj_topology_filename(self) -> str:
+        """File mdtraj can use for atom names. May be a path or a basename."""
+        return self.topology_filename
     
     def make_parmed(
             self,

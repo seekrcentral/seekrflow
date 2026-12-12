@@ -92,6 +92,8 @@ class Prepare_context:
         self.target_temperature = float(
             getattr(physical_attributes, "temperature", 298.15))
         self.bd_active = workflow.has_bd()
+        self.md_topology_filename = \
+            workflow.get_md_settings().system.parameters_topology.mdtraj_topology_filename()
         self.md_structure_filename = \
             workflow.get_md_settings().system.solvated_pdb
         self.selections: dict[str, dict[str, list[int]]] = {}
@@ -133,7 +135,8 @@ def _map_parameters_topology(
             psf_filename=pt.psf_filename,
             param_filename_list=full_param_list)
     if isinstance(pt, parameters_topology_structures.Openmm_system):
-        return Openmm_system(system_filename=pt.system_filename)
+        return Openmm_system(
+            system_filename=pt.system_filename, topology_filename=pt.topology_filename)
     raise NotImplementedError(
         f"Parameters/topology type {type(pt).__name__} is not yet supported "
         "for seekr3 preparation.")

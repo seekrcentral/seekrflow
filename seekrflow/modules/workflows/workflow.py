@@ -35,7 +35,9 @@ class Workflow:
     type: typing.Literal["workflow"] = "workflow"
     # NOTE: we are assuming that the old workflow approach was structure
     # version 1.0, in case we need any backwards compatibility.
-    structure_version: str = field(default="1.1",
+    # Version 1.2 adds support for Topology files on Forcefield and OpenMM_system
+    #   parameters_topology structures.
+    structure_version: str = field(default="1.2",
                                  validator=validators.instance_of(str))
     components: components_module.Components = field(
         default=Factory(components_module.Components),
