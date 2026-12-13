@@ -353,8 +353,12 @@ def _chain_id(residue: typing.Any) -> str:
     return str(chain_id).strip()
 
 
-def _residue_key(residue: typing.Any) -> tuple[str, int]:
-    return (_chain_id(residue), int(residue.resSeq))
+def _resname(residue: typing.Any) -> str:
+    return str(residue.name).strip()
+
+
+def _residue_key(residue: typing.Any) -> tuple[str, int, str]:
+    return (_chain_id(residue), int(residue.resSeq), _resname(residue))
 
 
 def _residue_label(residue: typing.Any) -> str:
@@ -365,40 +369,41 @@ def _residue_label(residue: typing.Any) -> str:
 def com_reference_groups(com_ref_traj, md_traj):
     """Match every COM-file residue to one solvated residue and stack targets.
 
-    The match key is chain id plus resSeq when that chain is in the solvated
-    topology. A chain id assigned by the COM file alone, such as a sliced
-    segment relabeled A or B, matches the unique solvated residue with that
-    resSeq. Coordinates have one row per residue within each frame.
+    The match key is chain id, resSeq, and residue name when that chain is in
+    the solvated topology. A chain id assigned by the COM file alone, such as
+    a sliced segment relabeled A or B, matches the unique solvated residue
+    with that resSeq and residue name. Coordinates have one row per residue
+    within each frame.
     """
     if com_ref_traj.topology.n_residues == 0:
         raise ValueError("COM reference structure contains no residues to restrain.")
 
     by_key = {}
-    by_resseq = {}
+    by_seq_name = {}
     solvated_chains = set()
     for residue in md_traj.topology.residues:
-        key = _residue_key(residue)
-        solvated_chains.add(key[0])
-        by_key.setdefault(key, []).append(residue)
-        by_resseq.setdefault(key[1], []).append(residue)
+        chain, res_seq, resname = _residue_key(residue)
+        solvated_chains.add(chain)
+        by_key.setdefault((chain, res_seq, resname), []).append(residue)
+        by_seq_name.setdefault((res_seq, resname), []).append(residue)
 
     groups = []
     centers = []
     seen_keys = set()
     seen_targets = set()
     for ref_residue in com_ref_traj.topology.residues:
-        chain, res_seq = _residue_key(ref_residue)
-        if (chain, res_seq) in seen_keys:
+        chain, res_seq, resname = _residue_key(ref_residue)
+        if (chain, res_seq, resname) in seen_keys:
             raise ValueError(
                 "COM reference residues collapse to the same identity: "
                 f"{_residue_label(ref_residue)}.")
-        seen_keys.add((chain, res_seq))
+        seen_keys.add((chain, res_seq, resname))
         if chain in solvated_chains:
-            candidates = by_key.get((chain, res_seq), [])
-            identity = f"chain {chain or '?'} resSeq {res_seq}"
+            candidates = by_key.get((chain, res_seq, resname), [])
+            identity = f"{resname} chain {chain or '?'} resSeq {res_seq}"
         else:
-            candidates = by_resseq.get(res_seq, [])
-            identity = f"resSeq {res_seq}"
+            candidates = by_seq_name.get((res_seq, resname), [])
+            identity = f"{resname} resSeq {res_seq}"
         if len(candidates) != 1:
             if not candidates:
                 raise ValueError(

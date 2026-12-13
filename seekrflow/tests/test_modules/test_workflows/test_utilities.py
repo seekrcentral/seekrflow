@@ -37,15 +37,57 @@ def test_com_reference_matches_chain_and_resseq():
     assert len(groups) == 1
     assert groups[0].chain_id == ""
     assert groups[0].res_seq == 4
+    assert groups[0].resname == "ALA"
     assert groups[0].atom_indices == [0]
     np.testing.assert_allclose(coords, [[1.0, 2.0, 3.0]])
 
 
-def test_com_reference_rejects_ambiguous_chain_and_resseq():
+def test_com_reference_matches_resname_when_chain_and_resseq_are_shared():
     md_traj = _trajectory(
         [
             ("A", [("ALA", 1, [("CA", mdtraj.element.carbon)])]),
             ("A", [("GLY", 1, [("CA", mdtraj.element.carbon)])]),
+        ],
+        [[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]],
+    )
+    com_traj = _trajectory(
+        [("A", [("ALA", 1, [("CX", mdtraj.element.carbon)])])],
+        [[[2.0, 3.0, 4.0]]],
+    )
+    groups, coords = utilities.com_reference_groups(com_traj, md_traj)
+    assert len(groups) == 1
+    assert groups[0].chain_id == "A"
+    assert groups[0].res_seq == 1
+    assert groups[0].resname == "ALA"
+    assert groups[0].atom_indices == [0]
+    np.testing.assert_allclose(coords, [[2.0, 3.0, 4.0]])
+
+
+def test_com_reference_matches_resname_when_com_chain_is_absent():
+    md_traj = _trajectory(
+        [(None, [
+            ("CYS", 3, [("CA", mdtraj.element.carbon)]),
+            ("HOH", 3, [("O", mdtraj.element.oxygen)]),
+        ])],
+        [[[0.0, 0.0, 0.0], [4.0, 0.0, 0.0]]],
+    )
+    com_traj = _trajectory(
+        [("A", [("CYS", 3, [("CX", mdtraj.element.carbon)])])],
+        [[[1.0, 2.0, 3.0]]],
+    )
+    groups, coords = utilities.com_reference_groups(com_traj, md_traj)
+    assert len(groups) == 1
+    assert groups[0].res_seq == 3
+    assert groups[0].resname == "CYS"
+    assert groups[0].atom_indices == [0]
+    np.testing.assert_allclose(coords, [[1.0, 2.0, 3.0]])
+
+
+def test_com_reference_rejects_ambiguous_chain_resseq_and_resname():
+    md_traj = _trajectory(
+        [
+            ("A", [("ALA", 1, [("CA", mdtraj.element.carbon)])]),
+            ("A", [("ALA", 1, [("CA", mdtraj.element.carbon)])]),
         ],
         [[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]],
     )

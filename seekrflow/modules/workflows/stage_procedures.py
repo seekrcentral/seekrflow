@@ -854,7 +854,7 @@ def _prepare_com_restraints(
             "A positive com_force_constant requires "
             "com_reference_structure_filename.")
     com_ref_traj = mdtraj.load(procedure.com_reference_structure_filename)
-    md_traj = mdtraj.load(ctx.md_structure_filename)
+    md_traj = mdtraj.load(ctx.md_structure_filename, top=ctx.md_topology_filename)
     groups, coords = utilities_module.com_reference_groups(
         com_ref_traj, md_traj)
     coordinates_filename = os.path.join(
