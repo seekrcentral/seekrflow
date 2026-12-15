@@ -110,6 +110,22 @@ def test_concurrency_above_mps_raises():
     with pytest.raises(ValueError, match="dispatch.concurrency=8"):
         _resolve(run_settings, "MMVT")
 
+def test_direct_concurrency_capped_by_gpu_indices_times_mps():
+    run_settings = structures.Run_settings(
+        resources=[structures.Resource_direct(
+            name="local", gpu_indices=[0, 1], mps=1)],
+        placements=[
+            structures.Placement(
+                target=["MMVT"],
+                resource="local",
+                dispatch=stage_procedures.Dispatch(concurrency=2)),
+        ])
+    resolved = _resolve(run_settings, "MMVT")
+    assert resolved.dispatch.concurrency == 2
+    run_settings.placements[0].dispatch = stage_procedures.Dispatch(
+        concurrency=3)
+    with pytest.raises(ValueError, match="dispatch.concurrency=3"):
+        _resolve(run_settings, "MMVT")
 
 def test_time_limit_parsers():
     assert validation.time_limit_to_seconds("02:30:00") == 9000

@@ -74,7 +74,15 @@ class RunSession:
         )),
     )
     limit_semaphores_by_resource: Dict[str, asyncio.Semaphore] = field(
-        default={},
+        factory=dict,
+        validator=validators.instance_of(dict),
+    )
+    gpu_indices_by_resource: Dict[str, list[int]] = field(
+        factory=dict,
+        validator=validators.instance_of(dict),
+    )
+    free_gpus_by_resource: Dict[str, list[int]] = field(
+        factory=dict,
         validator=validators.instance_of(dict),
     )
 

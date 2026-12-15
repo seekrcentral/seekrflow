@@ -164,6 +164,7 @@ class StageWorkflow:
     job_id: Optional[str] = attrs.field(default=None)
     job_name: Optional[str] = attrs.field(default=None)
     array_indices: Optional[List[int]] = attrs.field(default=None)
+    leased_gpu_indices: Optional[List[int]] = attrs.field(default=None)
 
     transfer_requested: bool = attrs.field(default=False)
     transfer_status: str = attrs.field(default="idle")
@@ -608,6 +609,10 @@ class StageWorkflow:
                     job_specs,
                     self.resolved_execution,
                     time_limit_override,
+                    False,
+                    self.leased_gpu_indices
+                        if self.leased_gpu_indices is not None
+                        else getattr(self.resource, "gpu_indices", None),
                 )
                 if not isinstance(run_result, dict):
                     raise RuntimeError(
@@ -774,6 +779,57 @@ def _link_to_previous(prev_resolved, cur_resolved) -> bool:
         return True
     return False
 
+def _direct_gpu_count_needed(stage_workflow: StageWorkflow) -> int:
+    dispatch = (
+        stage_workflow.resolved_execution.dispatch
+        if stage_workflow.resolved_execution is not None else None)
+    concurrency = dispatch.concurrency if dispatch is not None else 1
+    mps = (
+        stage_workflow.resolved_execution.mps
+        if stage_workflow.resolved_execution is not None
+        and stage_workflow.resolved_execution.mps is not None
+        else getattr(stage_workflow.resource, "mps", 1) or 1)
+    return max(1, math.ceil(concurrency / mps))
+
+def try_lease_direct_gpus(
+        pipeline: "SeekrPipeline",
+        stage_workflow: StageWorkflow,
+        ) -> bool:
+    """
+    Reserve GPUs for a Resource_direct stage. Return False if the pool
+    does not have enough free GPUs yet.
+    """
+    resource = stage_workflow.resource
+    if not isinstance(resource, structures.Resource_direct):
+        return True
+    if stage_workflow.leased_gpu_indices:
+        return True
+    pool = pipeline.free_gpus_by_resource.get(resource.name)
+    if pool is None:
+        return True
+    needed = _direct_gpu_count_needed(stage_workflow)
+    if len(pool) < needed:
+        return False
+    leased = pool[:needed]
+    del pool[:needed]
+    stage_workflow.leased_gpu_indices = leased
+    return True
+
+def release_direct_gpus(
+        pipeline: "SeekrPipeline",
+        stage_workflow: StageWorkflow,
+        ) -> None:
+    leased = stage_workflow.leased_gpu_indices
+    if not leased:
+        return
+    pool = pipeline.free_gpus_by_resource.get(stage_workflow.resource.name)
+    if pool is not None:
+        for index in leased:
+            if index not in pool:
+                pool.append(index)
+        pool.sort()
+    stage_workflow.leased_gpu_indices = None
+
 @attrs.define
 class SeekrPipeline:
     """
@@ -794,6 +850,7 @@ class SeekrPipeline:
     _stop_event: asyncio.Event | None = attrs.field(
         default=None, repr=False)
     limit_semaphores_by_resource: dict = attrs.field(factory=dict, repr=False)
+    free_gpus_by_resource: dict = attrs.field(factory=dict, repr=False)
     
     def __attrs_post_init__(
             self, 
@@ -993,6 +1050,7 @@ class SeekrPipeline:
             """
             Release a slot for the stage workflow.
             """
+            release_direct_gpus(self, stage_workflow)
             if stage_workflow not in held_slots:
                 return
             held_slots.remove(stage_workflow)
@@ -1014,11 +1072,11 @@ class SeekrPipeline:
                         stage_workflow.task is not None
                         and not stage_workflow.task.done()
                     )
-                    if stage_workflow in held_slots and (
-                            stage_workflow.is_terminal()
-                            or (stage_workflow.semaphore == "wait"
-                                and not task_busy
-                                and not stage_workflow.has_running_task_or_process())):
+                    if ((stage_workflow in held_slots
+                            or stage_workflow.leased_gpu_indices)
+                            and (stage_workflow.is_terminal()
+                            or (stage_workflow.semaphore == "wait" and not task_busy
+                            and not stage_workflow.has_running_task_or_process()))):
                         release_slot(stage_workflow)
 
                     # If all stage semaphores in this stage_workflow are stopped
@@ -1070,7 +1128,10 @@ class SeekrPipeline:
                                     != stage_workflow.resource.name):
                                 stage_workflow.transfer_from = \
                                     upstream_sw.resource.name
-
+                        
+                        if not try_lease_direct_gpus(self, stage_workflow):
+                            all_terminal = False
+                            continue
                         #await stage_workflow.create_tasks()
                         sem = self.limit_semaphores_by_resource.get(
                             stage_workflow.resource.name)
@@ -1109,6 +1170,8 @@ class SeekrPipeline:
             stop_event.set()
             for stage_workflow in list(held_slots):
                 release_slot(stage_workflow)
+            for stage_workflow in self.stage_workflows:
+                release_direct_gpus(self, stage_workflow)
 
         if (not self.detached_requested) and len(self.stage_tasks) > 0:
             await asyncio.gather(*self.stage_tasks, return_exceptions=True)
@@ -1555,6 +1618,20 @@ async def launch_session_pipelines(
                     pipeline.limit_semaphores_by_resource[resource.name] = asyncio_semaphore
             else:
                 asyncio_semaphore = session.limit_semaphores_by_resource[resource.name]
+
+    session.free_gpus_by_resource = {}
+    for systemrun in session.systemrun_objects:
+        for resource in systemrun.seekrflow.run_settings.resources:
+            if not isinstance(resource, structures.Resource_direct):
+                continue
+            if not resource.gpu_indices:
+                continue
+            if resource.name not in session.free_gpus_by_resource:
+                session.free_gpus_by_resource[resource.name] = list(
+                    resource.gpu_indices)
+    for pipeline in pipelines:
+        pipeline.free_gpus_by_resource = session.free_gpus_by_resource
+
     try:
         await asyncio.gather(
             control_file_reader_loop(session.control_file, pipelines),

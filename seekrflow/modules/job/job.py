@@ -27,6 +27,18 @@ try:
 except ImportError:
     from structures import JobSpec
 
+def device_index_for_slot(
+        slot: int, 
+        gpu_indices: list[int] | None
+        ) -> str:
+    """
+    Map a concurrency slot onto a CUDA device after CUDA_VISIBLE_DEVICES
+    remapping. Slot 0 uses visible GPU 0, slot 1 uses visible GPU 1, and
+    extra slots wrap when mps > 1.
+    """
+    n_gpus = len(gpu_indices) if gpu_indices else 1
+    return str(slot % n_gpus)
+
 async def status_job_writer_loop(
         job_spec: JobSpec,
         stop_event: asyncio.Event,
@@ -327,7 +339,7 @@ async def do_job(
                     f"model, {stage_index}, {run_unit.anchor!r}, "
                     f"force_overwrite={stage_spec.force_overwrite}, " 
                     f"swarm_id={run_unit.swarm_id!r}, "
-                    f"device_index='{slot}', "
+                    f"device_index='{device_index_for_slot(slot, job_spec.gpu_indices)}', "
                     f"benchmark={stage_spec.benchmark}, "
                     f"use_cuPotential={stage_spec.use_cuPotential}, "
                     f")"

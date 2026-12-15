@@ -416,6 +416,9 @@ def resolve_stage_execution(
             concurrency=dispatch.concurrency,
         )
     max_concurrency = mps if mps is not None else 1
+    if (isinstance(resource, structures.Resource_direct)
+            and resource.gpu_indices):
+        max_concurrency = len(resource.gpu_indices) * max_concurrency
     if dispatch.concurrency > max_concurrency:
         raise ValueError(
             f"Stage '{stage_name}' has dispatch.concurrency={dispatch.concurrency} "
@@ -433,3 +436,80 @@ def resolve_stage_execution(
         mps=mps,
         time_policy=time_policy,
     )
+
+def resolve_direct_gpu_indices(
+        resource_indices: list[int] | None,
+        cli_indices: list[int] | None,
+        ) -> list[int] | None:
+    """
+    Intersect Resource_direct.gpu_indices with the client --gpus list.
+    None means the allow-list is still unknown and the worker should
+    discover visible GPUs.
+    """
+    if resource_indices is None and not cli_indices:
+        return None
+    if resource_indices is None:
+        return list(cli_indices)
+    if not cli_indices:
+        return list(resource_indices)
+    extra = [index for index in cli_indices if index not in resource_indices]
+    if extra:
+        raise ValueError(
+            f"CLI GPU indices {cli_indices} include {extra}, which are "
+            f"not in resource gpu_indices {resource_indices}.")
+    allowed = set(cli_indices)
+    resolved = [index for index in resource_indices if index in allowed]
+    if not resolved:
+        raise ValueError(
+            f"GPU allow-list intersection is empty: resource="
+            f"{resource_indices}, CLI={cli_indices}.")
+    return resolved
+
+def apply_cli_gpu_indices_to_session(session) -> None:
+    """
+    Write the effective Resource_direct allow-list onto each system.
+    """
+    gpu_map = session.gpu_indices_by_resource or {}
+    for systemrun in session.systemrun_objects:
+        resources = systemrun.seekrflow.run_settings.resources
+        names = {resource.name for resource in resources}
+        if "local" not in names:
+            systemrun.seekrflow.run_settings.get_resource_by_name("local")
+        for resource in systemrun.seekrflow.run_settings.resources:
+            if not isinstance(resource, structures.Resource_direct):
+                continue
+            resource.gpu_indices = resolve_direct_gpu_indices(
+                resource.gpu_indices, gpu_map.get(resource.name))
+
+def validate_gpu_indices_by_resource(session) -> None:
+    """
+    Validate the GPU indices by resource in the session.
+    """
+    gpu_map = session.gpu_indices_by_resource or {}
+    if not gpu_map:
+        return
+    for resource_name, cli_indices in gpu_map.items():
+        found = False
+        for systemrun in session.systemrun_objects:
+            try:
+                resource = systemrun.seekrflow.run_settings.get_resource_by_name(
+                    resource_name)
+            except ValueError:
+                continue
+            found = True
+            if not isinstance(resource, structures.Resource_direct):
+                raise ValueError(
+                    f"--gpus resource {resource_name!r} has type "
+                    f"{resource.type!r}; GPU indices are only valid for "
+                    f"Resource_direct.")
+            if resource.gpu_indices is not None:
+                extra = [i for i in cli_indices if i not in resource.gpu_indices]
+                if extra:
+                    raise ValueError(
+                        f"--gpus {resource_name}:{cli_indices} includes "
+                        f"indices {extra} that are not in resource "
+                        f"gpu_indices {resource.gpu_indices}.")
+        if not found:
+            raise ValueError(
+                f"--gpus resource {resource_name!r} was not found in "
+                f"run_settings.resources.")

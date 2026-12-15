@@ -50,3 +50,9 @@ def test_stage_log_path_without_swarm_uses_next_free_launch_index(tmp_path):
     assert second.name == "equil_stage_1_run_2.out"
     assert first.read_text() == "kept"
     assert not second.exists()
+
+def test_device_index_for_slot_wraps_visible_gpus():
+    assert job.device_index_for_slot(0, [2, 3]) == "0"
+    assert job.device_index_for_slot(1, [2, 3]) == "1"
+    assert job.device_index_for_slot(2, [2, 3]) == "0"
+    assert job.device_index_for_slot(0, None) == "0"

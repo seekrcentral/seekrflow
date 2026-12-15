@@ -94,3 +94,31 @@ def test_placement_dispatch_and_time_policy_round_trip(tmp_path):
     assert placement.dispatch.group_size == 2
     assert isinstance(placement.time_policy, structures.Time_policy_fixed)
     assert placement.time_policy.time_limit == "01:00:00"
+
+def test_resource_direct_gpu_indices_round_trip(tmp_path):
+    resource = structures.Resource_direct(
+        name="workstation",
+        gpu_indices=[0, 2, 3],
+    )
+    flow = structures.Seekrflow(name="gpu_round_trip")
+    flow.run_settings.resources = [resource]
+    path = tmp_path / "seekrflow.json"
+    path.write_text(json.dumps(flow.to_dict()))
+    loaded = structures.load_seekrflow(str(path))
+    loaded_resource = next(
+        item for item in loaded.run_settings.resources
+        if item.name == "workstation")
+    assert isinstance(loaded_resource, structures.Resource_direct)
+    assert loaded_resource.gpu_indices == [0, 2, 3]
+    
+def test_resource_direct_rejects_negative_or_duplicate_gpu_indices():
+    with pytest.raises(ValueError):
+        structures.Resource_direct(name="workstation", gpu_indices=[-1])
+    with pytest.raises(ValueError, match="duplicates"):
+        structures.Resource_direct(name="workstation", gpu_indices=[0, 0])
+        
+def test_implicit_local_resource_gpu_indices_default_none():
+    run_settings = structures.Run_settings()
+    resource = run_settings.get_resource_by_name("local")
+    assert isinstance(resource, structures.Resource_direct)
+    assert resource.gpu_indices is None

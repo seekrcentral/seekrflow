@@ -245,6 +245,7 @@ def submit_job(
         resolved_execution: structures.Resolved_execution | None = None,
         time_limit_override: str | None = None,
         silent: bool = False,
+        gpu_indices: list[int] | None = None,
         ) -> dict:
     """
     Run the stage on a local, remote, or cloud resource.
@@ -309,7 +310,10 @@ def submit_job(
             "cpus": cpus,
             "time_limit": effective_time_limit,
             "worker_init": resource.worker_init,
-            "n_gpus": resource.n_gpus,
+            "gpu_indices": (
+                gpu_indices if gpu_indices is not None
+                else resource.gpu_indices),
+            "mps": getattr(resource, "mps", 1),
         }
     elif resource.type == "slurm_remote":
         manager_payload["root_dir"] = destination_path

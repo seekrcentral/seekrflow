@@ -266,10 +266,19 @@ class Resource_direct(Resource_base):
         default=1,
         validator=validators.instance_of(int),
     )
-    n_gpus: int = field(
-        default=1,
-        validator=validators.instance_of(int),
-    )
+    #n_gpus: int = field( # NOTE: deprecated - remove
+    #    default=1,
+    #    validator=validators.instance_of(int),
+    #)
+    gpu_indices: list[int] | None = field(
+        default=None,
+        validator=validators.optional(validators.deep_iterable(
+            member_validator=validators.and_(
+                validators.instance_of(int),
+                validators.ge(0),
+            ),
+            iterable_validator=validators.instance_of(list),
+        )))
     mps: int = field(
         default=1,
         validator=validators.instance_of(int),
@@ -306,6 +315,12 @@ class Resource_direct(Resource_base):
 
     def __attrs_post_init__(self) -> None:
         _validate_local_shell_transfer_none(self)
+        if self.gpu_indices is None:
+            return
+        if len(self.gpu_indices) != len(set(self.gpu_indices)):
+            raise ValueError(
+                f"Resource {self.name!r} gpu_indices contains duplicates: "
+                f"{self.gpu_indices}.")
 
 @define
 class Resource_remote_base(Resource_base):
@@ -773,7 +788,7 @@ class Run_settings:
                 name="local",
                 cpus_per_task=1,
                 mps=1,
-                n_gpus=1,
+                gpu_indices=None,
                 max_time_limit="48:00:00",
                 remote_interface=Remote_interface_local_shell(),
                 transfer_settings=Transfer_settings_none(),

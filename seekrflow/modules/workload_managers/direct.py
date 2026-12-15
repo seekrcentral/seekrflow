@@ -22,6 +22,7 @@ def direct_run_workload(args):
     root_dir = manager_payload["root_dir"]
     job_name = manager_payload["resource_payload"]["job_name"]
     cpus_per_task = manager_payload["resource_payload"]["cpus"]
+    requested_gpu_indices = manager_payload["resource_payload"].get("gpu_indices")
     
     #job_specs = manager_payload["job_specs"]
     # Convert the dictionary of job specs to JobSpec objects.
@@ -94,6 +95,43 @@ def direct_run_workload(args):
             ids = [file.stem.split("_")[-1] for file in files]
             return max(int(id) for id in ids) + 1
         return 0
+
+    def discover_visible_gpu_indices() -> list[int]:
+        visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        if visible is not None and visible.strip() != "":
+            indices = []
+            for part in visible.split(","):
+                part = part.strip()
+                if part == "":
+                    continue
+                indices.append(int(part))
+            if indices:
+                # Child processes inherit the current restriction; CUDA
+                # remaps those devices to 0..n-1.
+                return list(range(len(indices)))
+        try:
+            output = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=index", "--format=csv,noheader"],
+                text=True,
+            )
+            indices = [int(line.strip()) for line in output.splitlines()
+                    if line.strip() != ""]
+            if indices:
+                return indices
+        except (OSError, subprocess.CalledProcessError, ValueError):
+            pass
+        return [0]
+
+    def resolve_worker_gpu_indices(requested: list[int] | None) -> list[int]:
+        visible = discover_visible_gpu_indices()
+        if requested is None:
+            return visible
+        extra = [index for index in requested if index not in visible]
+        if extra:
+            raise ValueError(
+                f"Requested GPU indices {requested} are not visible: "
+                f"{visible}.")
+        return list(requested)
 
     @dataclass
     class DirectInfo:
@@ -228,6 +266,10 @@ def direct_run_workload(args):
     structures_py_path = seekr_jobs_dir / "structures.py"
     structures_py_path.write_text(structures_py_source)
 
+    gpu_indices = resolve_worker_gpu_indices(requested_gpu_indices)
+    for job_spec in job_specs:
+        job_spec.gpu_indices = list(gpu_indices)
+
     # Import the job.py and structures.py files.
     spec = importlib.util.spec_from_file_location(
         "seekr_job_structures", structures_py_path)
@@ -298,6 +340,7 @@ def direct_run_workload(args):
     env = os.environ.copy()
     env["OMP_NUM_THREADS"] = str(cpus_per_task)
     env["OPENMM_CPU_THREADS"] = str(cpus_per_task)
+    env["CUDA_VISIBLE_DEVICES"] = ",".join(str(index) for index in gpu_indices)
 
     stdout_basenames = []
     stderr_basenames = []
