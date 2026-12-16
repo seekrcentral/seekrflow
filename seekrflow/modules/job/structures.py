@@ -136,6 +136,7 @@ class JobSpec:
     concurrency: int # number of run units to launch in parallel
     array_index: int # index of this run unit in the group
     gpu_indices: Optional[List[int]] = None
+    pack: bool = False
     schema_version: str = "1.0.0"
 
     def to_dict(self) -> dict:
@@ -153,6 +154,7 @@ class JobSpec:
         ]
         payload = {**data, "stage_specs": stage_specs, "run_units": run_units}
         payload.setdefault("gpu_indices", None)
+        payload.setdefault("pack", False)
         return cls(**payload)
 
     def save(self, path) -> None:

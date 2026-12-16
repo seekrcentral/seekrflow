@@ -56,6 +56,30 @@ def test_local_shell_resource_round_trip(tmp_path):
         loaded_resource.transfer_settings,
         structures.Transfer_settings_none)
 
+def test_orbit_resource_round_trip(tmp_path):
+    resource = structures.Resource_remote_orbit(
+        name="delta",
+        remote_working_directory="/scratch/user/seekr",
+        executor="slurm",
+        queue="gpuA100x4",
+        account="bxxx-delta-gpu",
+        memory_mb=None,
+        remote_interface=structures.Remote_interface_orbit(
+            endpoint="delta",
+            broker_url="https://localhost:8000"),
+        transfer_settings=structures.Transfer_settings_none(),
+    )
+    flow = structures.Seekrflow(name="orbit_round_trip")
+    flow.run_settings.resources = [resource]
+    path = tmp_path / "seekrflow.json"
+    path.write_text(json.dumps(flow.to_dict()))
+    loaded = structures.load_seekrflow(str(path))
+    loaded_resource = next(
+        item for item in loaded.run_settings.resources if item.name == "delta")
+    assert isinstance(loaded_resource, structures.Resource_remote_orbit)
+    assert loaded_resource.memory_mb is None
+    assert loaded_resource.remote_interface.endpoint == "delta"
+    assert loaded_resource.executor == "slurm"
 
 def test_set_placement_resource_upserts_target():
     run_settings = structures.Run_settings(

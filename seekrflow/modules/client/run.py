@@ -544,6 +544,7 @@ class StageWorkflow:
                 dimensions = dispatch.dimensions if dispatch is not None else None
                 group_size = dispatch.group_size if dispatch is not None else None
                 concurrency = dispatch.concurrency if dispatch is not None else None
+                pack = bool(dispatch.pack) if dispatch is not None else False
                 
                 if bool(dimensions):
                     # Unit enumeration is needed.
@@ -578,6 +579,7 @@ class StageWorkflow:
                         run_units=units_chunk,
                         concurrency=min(concurrency, len(units_chunk)),
                         array_index=array_index,
+                        pack=pack,
                     )
                     self.array_indices.append(array_index)
                     job_specs.append(job_spec)

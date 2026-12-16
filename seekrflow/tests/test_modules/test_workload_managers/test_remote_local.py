@@ -39,3 +39,7 @@ def test_resolve_model_directory_ssh_uses_remote_working_directory():
     assert resolved == os.path.join(
         remote_working_directory,
         "my_run")
+
+def test_resource_kind_orbit_is_remote():
+    resource = structures.Resource_remote_orbit(name="delta")
+    assert remote_local.resource_kind(resource) == "remote"

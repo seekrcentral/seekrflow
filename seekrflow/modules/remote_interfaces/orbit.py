@@ -5,10 +5,13 @@ Submit workflow via Orbit.
 """
 
 import os
+import time
 import typing
 
+import seekrflow.modules.remote_interfaces.base as remote_interface_base
+
 URL_FILE = os.path.expanduser('~/.radical/orbit/broker.url')
-TERMINAL_STATES = {"COMPLETED", "FAILED", "CANCELLED"}
+TERMINAL_STATES = {"COMPLETED", "FAILED", "CANCELED", "CANCELLED"}
 
 def resolve_url(url: str | None) -> str:
     """
@@ -83,6 +86,109 @@ def show_sysinfo(
     if isinstance(gpus, list) and gpus:
         print(f"   GPUs     : {len(gpus)}")
 
+def run_job(
+        psij, 
+        job_spec: dict, 
+        executor: str, 
+        timeout: float,
+        poll: float = 2.0,
+        silent: bool = False,
+        ) -> dict:
+    """
+    Submit a job through the psij plugin and wait until it finishes.
+
+    Returns the final status dict (which includes `stdout` and `stderr`).
+    """
+    res    = psij.submit_job(job_spec, executor)
+    job_id = res['job_id']
+    if not silent:
+        print(f"   submitted: job_id={job_id}  native_id={res.get('native_id')}")
+
+    t0, last = time.time(), None
+    while True:
+        st    = psij.get_job_status(job_id)
+        state = st['state']
+        if state != last:
+            if not silent:
+                print(f"   state: {state:<10} (t+{time.time() - t0:5.1f}s)")
+            last = state
+        if state in TERMINAL_STATES:
+            return st
+        if time.time() - t0 > timeout:
+            print(f"   timeout after {timeout}s; cancelling job {job_id}")
+            psij.cancel_job(job_id)
+            return psij.get_job_status(job_id)
+        time.sleep(poll)
+
+def submit_batch_job(
+        endpoint_name: str,
+        broker_url: str | None,
+        job_spec: dict,
+        executor: str,
+        cert_path: str | None = None,
+        token_path: str | None = None,
+        ) -> dict:
+    """Submit one PSI/J batch job and return its id. Does not wait."""
+    from radical.orbit import EndpointRuntime
+    url = resolve_url(broker_url)
+    rt = EndpointRuntime(broker_url=url, cert=cert_path, token=token_path)
+    rt.start(wait=True)
+    try:
+        eid = pick_endpoint(rt, endpoint_name)
+        submitted = rt.get_plugin(eid, "psij").submit_job(job_spec, executor)
+    finally:
+        rt.stop()
+    return submitted
+
+def _psij(
+        endpoint_name: str,
+        broker_url: str | None,
+        cert_path: str | None = None,
+        token_path: str | None = None,
+        ) -> tuple["radical.orbit.EndpointRuntime", "radical.orbit.PSIJ"]:
+    from radical.orbit import EndpointRuntime
+    url = resolve_url(broker_url)
+    rt = EndpointRuntime(broker_url=url, cert=cert_path, token=token_path)
+    rt.start(wait=True)
+    eid = pick_endpoint(rt, endpoint_name)
+    return rt, rt.get_plugin(eid, "psij")
+
+def batch_job_status(
+        endpoint_name: str,
+        broker_url: str | None,
+        job_ids: list[str],
+        cert_path: str | None = None,
+        token_path: str | None = None,
+        ) -> dict:
+    """
+    Return {psij_job_id: state} for each id. Missing jobs map to None.
+    """
+    rt, psij = _psij(endpoint_name, broker_url, cert_path, token_path)
+    states = {}
+    try:
+        for job_id in job_ids:
+            try:
+                states[job_id] = psij.get_job_status(job_id).get("state")
+            except Exception:
+                states[job_id] = None
+    finally:
+        rt.stop()
+    return states
+
+def cancel_batch_jobs(
+        endpoint_name: str,
+        broker_url: str | None,
+        job_ids: list[str],
+        cert_path: str | None = None,
+        token_path: str | None = None,
+        ) -> None:
+    rt, psij = _psij(endpoint_name, broker_url, cert_path, token_path)
+    try:
+        for job_id in job_ids:
+            psij.cancel_job(job_id)
+    finally:
+        rt.stop()
+
 def submit_remote_workload_with_orbit(
         resource_name: str,
         workload: typing.Any,
@@ -127,3 +233,24 @@ def submit_remote_workload_with_orbit(
                 print(f"   [notify] {endpoint}/{plugin} {topic}: job={job} state={state}")
 
         psij.register_notification_callback(on_notification)
+
+        command = remote_interface_base.build_python_c_command(
+            workload, [manager_payload])
+        spec = {
+            "executable": "/bin/bash",
+            "arguments": ["-lc", command],
+        }
+        status = run_job(psij, spec, "local", timeout=120.0, poll=0.5, silent=silent)
+        if status.get("state") != "COMPLETED":
+            raise RuntimeError(
+                f"Orbit workload {resource_name!r} ended {status.get('state')}. "
+                f"stdout={status.get('stdout')!r} stderr={status.get('stderr')!r}")
+        return remote_interface_base.parse_workflow_stdout(
+            status.get("stdout") or "",
+            status.get("stderr") or "",
+            transport_label="orbit",
+        )
+        # Run SLURM or other code
+
+    finally:
+        rt.stop()

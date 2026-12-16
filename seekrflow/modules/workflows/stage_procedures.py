@@ -703,7 +703,8 @@ class Dispatch:
     Concurrency is the number of anchors/swarms to run in separate processes 
     simultaneously. If group_size is larger than concurrency, then the anchors/
     swarms will run serially within the same array job, only 'concurrency' at a 
-    time.
+    time. Pack runs each concurrency slot's units back to back in one Seekr 
+    process.
     """
     type: typing.Literal["dispatch"] = "dispatch"
     dimensions: list[str] | None = field(
@@ -719,6 +720,9 @@ class Dispatch:
     concurrency: int = field(
         default=1,
         validator=[validators.instance_of(int), validators.ge(1)])
+    pack: bool | None = field(
+        default=None,
+        validator=validators.optional(validators.instance_of(bool)))
 
     def merged_with(self, override: "Dispatch") -> "Dispatch":
         """
@@ -733,6 +737,9 @@ class Dispatch:
                 override.group_size
                 if override.group_size is not None else self.group_size),
             concurrency=override.concurrency,
+            pack=(
+                override.pack
+                if override.pack is not None else self.pack),
         )
 
 

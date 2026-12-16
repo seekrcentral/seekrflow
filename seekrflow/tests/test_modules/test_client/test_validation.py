@@ -273,3 +273,12 @@ def test_validate_fixed_time_limit_against_resource_cap():
         resources=[resource],
     )
     validation.validate_run_settings(within)
+
+def test_local_keeps_pack():
+    run_settings = structures.Run_settings(placements=[
+        structures.Placement(
+            target=["MMVT"],
+            resource="local",
+            dispatch=stage_procedures.Dispatch(pack=True)),
+    ])
+    assert _resolve(run_settings, "MMVT").dispatch.pack is True

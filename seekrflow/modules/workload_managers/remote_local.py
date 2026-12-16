@@ -19,8 +19,10 @@ import seekrflow.modules.client.validation as client_validation
 import seekrflow.modules.workload_managers.direct as workload_direct
 import seekrflow.modules.workload_managers.slurm_pbs as workload_slurm_pbs
 import seekrflow.modules.workload_managers.aws as workload_aws
+import seekrflow.modules.workload_managers.orbit as workload_orbit
 import seekrflow.modules.remote_interfaces.globus_compute_sdk as remote_globus
 import seekrflow.modules.remote_interfaces.ssh as remote_ssh
+import seekrflow.modules.remote_interfaces.orbit as remote_orbit
 import seekrflow.modules.remote_interfaces.local_shell as remote_local_shell
 
 @dataclass(frozen=True)
@@ -34,7 +36,7 @@ def resource_kind(resource: structures.Resource_base | None) -> str:
     """Return ``local``, ``remote``, or ``cloud`` for a resource object."""
     if resource is None:
         return "local"
-    if resource.type in ("slurm_remote", "pbs_remote"):
+    if resource.type in ("slurm_remote", "pbs_remote", "orbit_remote"):
         return "remote"
     if resource.type in ("aws_cloud", ):
         return "cloud"
@@ -82,7 +84,17 @@ def submit_workload(
                 resource.name, workload, payload,  
                 hostname, username, password, port,
                 private_key_filename, private_key_passphrase)
-    # TODO: add ORBIT
+    elif resource.remote_interface.type == "orbit":
+        result = remote_orbit\
+            .submit_remote_workload_with_orbit(
+                resource.name, 
+                workload, 
+                endpoint_name=resource.remote_interface.endpoint,
+                broker_url=resource.remote_interface.broker_url,
+                manager_payload=payload,
+                cert_path=resource.remote_interface.cert_path,
+                token_path=resource.remote_interface.token_path,
+                silent=silent)
     elif resource.remote_interface.type == "local_shell":
         result = remote_local_shell\
             .submit_remote_workflow_with_local_shell(
@@ -369,6 +381,23 @@ def submit_job(
         manager_payload["resource_payload"] = resource_payload
         result = workload_aws.submit_aws_job(manager_payload)
         return result
+    elif resource.type == "orbit_remote":
+        manager_payload["root_dir"] = destination_path
+        manager_payload["resource_payload"] = {
+            "executor": resource.executor,
+            "queue": resource.queue,
+            "account": resource.account,
+            "reservation": resource.reservation,
+            "nodes": resource.nodes,
+            "cpus": cpus,
+            "gpus_per_task": resource.gpus_per_task,
+            "memory_mb": memory_mb,
+            "time_limit": effective_time_limit,
+            "custom_attributes": dict(resource.custom_attributes),
+            "worker_init": resource.worker_init,
+            "job_name": job_name,
+        }
+        return workload_orbit.submit_orbit_job(resource, manager_payload, silent)
     else:
         raise NotImplementedError(
             f"Resource type {resource.type} is not implemented.")
@@ -405,6 +434,8 @@ def status(
         }
         result = workload_aws.status_aws(manager_payload)
         return result
+    elif resource.type == "orbit_remote":
+        return workload_orbit.orbit_status(resource, manager_payload, silent)
     else:
         raise NotImplementedError(f"Resource type {resource.type} not implemented")
     result = submit_workload(resource, status_workflow, payload=manager_payload, 
@@ -438,7 +469,9 @@ def submit_cancel_workload(
         manager_payload["resource_payload"] = resource_payload
         result = workload_aws.cancel_aws_job(manager_payload)
         return result
-        
+    elif resource.type == "orbit_remote":
+        return workload_orbit.orbit_cancel(resource, manager_payload, silent)
+
     submit_workload(
         resource, cancel_workload, payload=manager_payload, silent=silent)
     return

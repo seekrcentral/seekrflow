@@ -247,7 +247,7 @@
               "dispatch": {
                     "type": "dispatch",
                     "dimensions": [
-                        "anchors"
+                        "anchor"
                     ],
                     "group_size": 1,
                     "concurrency": 1

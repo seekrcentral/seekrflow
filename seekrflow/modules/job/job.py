@@ -23,9 +23,9 @@ from radical.asyncflow import WorkflowEngine
 from rhapsody.backends import ConcurrentExecutionBackend #, DragonExecutionBackend?
 
 try: 
-    from .structures import JobSpec
+    from .structures import JobSpec, RunUnit
 except ImportError:
-    from structures import JobSpec
+    from structures import JobSpec, RunUnit
 
 def device_index_for_slot(
         slot: int, 
@@ -38,6 +38,8 @@ def device_index_for_slot(
     """
     n_gpus = len(gpu_indices) if gpu_indices else 1
     return str(slot % n_gpus)
+
+
 
 async def status_job_writer_loop(
         job_spec: JobSpec,
@@ -99,7 +101,7 @@ async def status_job_writer_loop(
                         model,
                         instruction,
                         stage_arg=stage_info.stage_index,
-                        anchor_arg=run_unit.anchor,
+                        anchor_arg=str(run_unit.anchor),
                         swarm_id=run_unit.swarm_id,
                         print_json=True,
                     )
@@ -221,10 +223,49 @@ async def status_job_writer_loop(
             pass
     return
 
-def _anchor_prefix(anchor: int | str) -> str:
-    if anchor == "any":
-        return ""
-    return f"anchor_{anchor}_"
+def format_id_selection(ids, separator: str) -> str | None:
+    """
+    Sorted ids with runs collapsed: [0, 2, 3] -> "0,2-3" (or "0+2-3").
+    A lone "any" or None is returned unchanged.
+    """
+    ids = set(ids)
+    if ids in ({"any"}, {None}):
+        return ids.pop()
+    spans: list[list[int]] = []
+    for value in sorted(ids):
+        if spans and value == spans[-1][1] + 1:
+            spans[-1][1] = value
+        else:
+            spans.append([value, value])
+    return separator.join(
+        str(start) if start == end else f"{start}-{end}"
+        for start, end in spans)
+
+def seekr_selections(units: list[RunUnit]) -> list[tuple[str, str | None]]:
+    """
+    (anchor_arg, swarm_id) for each seekr.run call covering these units.
+    Seekr runs every selected anchor with every selected swarm, so anchors
+    share a call only when their swarm sets match.
+    """
+    swarms_by_anchor: dict = {}
+    for unit in units:
+        swarms_by_anchor.setdefault(unit.anchor, set()).add(unit.swarm_id)
+    anchors_by_swarms: dict = {}
+    for anchor, swarms in swarms_by_anchor.items():
+        anchors_by_swarms.setdefault(frozenset(swarms), []).append(anchor)
+    return [
+        (format_id_selection(anchors, ","), format_id_selection(swarms, ","))
+        for swarms, anchors in anchors_by_swarms.items()]
+
+def slot_waves(units: list[RunUnit], width: int, pack: bool) -> list[list[list[RunUnit]]]:
+    """
+    Waves of per-process unit lists. Packed, there is one wave and each
+    slot runs its units back to back in one process.
+    """
+    if pack:
+        return [[units[slot::width] for slot in range(width)]]
+    return [[[unit] for unit in units[start:start + width]]
+            for start in range(0, len(units), width)]
 
 def _next_restart_index(
         root_dir: pathlib.Path,
@@ -260,32 +301,29 @@ def stage_log_path(
         root_dir: str | pathlib.Path,
         stage_name: str,
         stage_index: int,
-        anchor: int | str,
-        swarm_id: int | None,
+        units: list[RunUnit],
         ) -> pathlib.Path:
     """
-    Path for this launch's seekr stdout. Never returns a path that already
-    exists, so a new swarm or restart does not truncate an earlier log.
+    Path for the seekr stdout of one process running these units. Never
+    returns a path that already exists, so a new swarm or restart does not
+    truncate an earlier log.
     """
     root_dir = pathlib.Path(root_dir)
     log_dir = pathlib.Path(os.path.join(root_dir, "logs"))
     log_dir.mkdir(exist_ok=True)
-    anchor_str = _anchor_prefix(anchor)
-    if swarm_id is not None:
-        index = _next_restart_index(
-            root_dir, stage_name, stage_index, anchor, swarm_id)
-        while True:
-            basename = (
-                f"{stage_name}_{anchor_str}swarm_{swarm_id}"
-                f"_restart_{index}_run.out")
-            path = log_dir / basename
-            if not path.exists():
-                return path
-            index += 1
-    index = 1
+    anchors = format_id_selection([unit.anchor for unit in units], "+")
+    swarms = format_id_selection([unit.swarm_id for unit in units], "+")
+    prefix = stage_name if anchors == "any" else f"{stage_name}_anchor_{anchors}"
+    if swarms is None:
+        prefix, suffix, index = f"{prefix}_run_", ".out", 1
+    else:
+        prefix, suffix = f"{prefix}_swarm_{swarms}_restart_", "_run.out"
+        index = max(
+            _next_restart_index(
+                root_dir, stage_name, stage_index, unit.anchor, unit.swarm_id)
+            for unit in units)
     while True:
-        basename = f"{stage_name}_{anchor_str}run_{index}.out"
-        path = log_dir / basename
+        path = log_dir / f"{prefix}{index}{suffix}"
         if not path.exists():
             return path
         index += 1
@@ -319,31 +357,30 @@ async def do_job(
         
         model_filename = os.path.join(job_spec.remote_root_dir, "model.json")
         assert os.path.exists(model_filename), f"Model file does not exist: {model_filename}"
-        group_size = len(job_spec.run_units)
-        for group_index in range(0, group_size, job_spec.concurrency):
-            group_run_units = job_spec.run_units[group_index:group_index+job_spec.concurrency]
+        for wave in slot_waves(
+                job_spec.run_units, job_spec.concurrency, job_spec.pack):
             procs = []
-            for slot, run_unit in enumerate(group_run_units):
+            for slot, slot_units in enumerate(wave):
                 output_file_path = stage_log_path(
                     job_spec.remote_root_dir,
                     stage_spec.stage_name,
                     stage_index,
-                    run_unit.anchor,
-                    run_unit.swarm_id,
+                    slot_units,
                 )
+                device_index = device_index_for_slot(slot, job_spec.gpu_indices)
                 code = (
-                    f"import seekr.modules.structures as structures;"
-                    f"import seekr.run as seekr_run;"
-                    f"model = structures.load_model('{model_filename}');"
-                    f"seekr_run.run("
-                    f"model, {stage_index}, {run_unit.anchor!r}, "
-                    f"force_overwrite={stage_spec.force_overwrite}, " 
-                    f"swarm_id={run_unit.swarm_id!r}, "
-                    f"device_index='{device_index_for_slot(slot, job_spec.gpu_indices)}', "
-                    f"benchmark={stage_spec.benchmark}, "
-                    f"use_cuPotential={stage_spec.use_cuPotential}, "
-                    f")"
-                )
+                    "import seekr.modules.structures as structures;"
+                    "import seekr.run as seekr_run;"
+                    + "".join(
+                        f"seekr_run.run("
+                        f"structures.load_model('{model_filename}'), "
+                        f"{stage_index}, {anchor_arg!r}, "
+                        f"force_overwrite={stage_spec.force_overwrite}, "
+                        f"swarm_id={swarm_arg!r}, "
+                        f"device_index='{device_index}', "
+                        f"benchmark={stage_spec.benchmark}, "
+                        f"use_cuPotential={stage_spec.use_cuPotential});"
+                        for anchor_arg, swarm_arg in seekr_selections(slot_units)))
                 with open(output_file_path, "w") as f:
                     proc = subprocess.Popen(
                         [sys.executable, "-c", code],

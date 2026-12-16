@@ -414,6 +414,7 @@ def resolve_stage_execution(
             dimensions=dispatch.dimensions,
             group_size=None,
             concurrency=dispatch.concurrency,
+            pack=dispatch.pack,
         )
     max_concurrency = mps if mps is not None else 1
     if (isinstance(resource, structures.Resource_direct)
