@@ -183,11 +183,17 @@ def cancel_batch_jobs(
         token_path: str | None = None,
         ) -> None:
     rt, psij = _psij(endpoint_name, broker_url, cert_path, token_path)
+    errors = []
     try:
         for job_id in job_ids:
-            psij.cancel_job(job_id)
+            try:
+                psij.cancel_job(job_id)
+            except Exception as error:
+                errors.append(f"{job_id}: {error}")
     finally:
         rt.stop()
+    if errors:
+        raise RuntimeError("Orbit cancel failed for " + "; ".join(errors))
 
 def submit_remote_workload_with_orbit(
         resource_name: str,

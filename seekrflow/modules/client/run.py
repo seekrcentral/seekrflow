@@ -738,8 +738,11 @@ class StageWorkflow:
                     "root_dir": root_dir,
                     "jobs": [
                         {
+                            "internal_id": self.internal_id,
                             "job_id": self.job_id,
                             "job_name": self.job_name,
+                            "stage_indices": [stage.index for stage in self.stage_list],
+                            "array_indices": list(self.array_indices or []),
                         },
                     ],
                 },
