@@ -240,6 +240,18 @@ class Small_molecule_component(Component_base):
         ``pdb_to_sdf_settings`` to ``None``.
       * ``resname`` — residue name to assign when building the OpenFF molecule;
         if empty, falls back to the selector's resname (when applicable) or ``LIG``.
+      * ``smiles_string`` — SMILES used to assign bond orders when converting
+        the split ligand PDB to SDF. Ignored when ``sdf_file`` is set. The
+        string is the protonation and tautomer state that gets parameterized.
+        It does not replace ``pdb_to_sdf_settings``, and bond-order assignment
+        is only implemented for the RDKit engine.
+
+        Two limits are left to the caller. If the PDB has no hydrogens, a
+        SMILES with the wrong protonation can still match the heavy-atom graph
+        and silently apply the wrong charges (an acetate PDB plus ``CC(=O)O``
+        becomes neutral). Symmetric groups such as carboxylates can match in
+        more than one way; RDKit warns and picks one. Equivalent atoms are
+        fine; check the result when the alternatives are not equivalent.
     """
     type: typing.Literal["small_molecule"] = "small_molecule"
     sdf_file: str = field(
@@ -247,6 +259,10 @@ class Small_molecule_component(Component_base):
         validator=validators.instance_of(str),
         )
     resname: str = field(
+        default="",
+        validator=validators.instance_of(str),
+        )
+    smiles_string: str = field(
         default="",
         validator=validators.instance_of(str),
         )

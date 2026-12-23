@@ -16,7 +16,7 @@ from attrs import define, field, validators
 import mdtraj
 import parmed
 
-PME_TOL = 2.5e-4
+PME_TOL = 5.0e-4
 APBS_GRID_SPACING = 0.5
 BENCHMARK_MIN_SIMULATION_LENGTH = 100000 # steps
 # Walltime requested for remote benchmark-mode jobs (SLURM/PBS).  Benchmark

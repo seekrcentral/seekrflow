@@ -120,38 +120,61 @@ def run_job(
             return psij.get_job_status(job_id)
         time.sleep(poll)
 
-def submit_batch_job(
+def _psij(
         endpoint_name: str,
         broker_url: str | None,
-        job_spec: dict,
-        executor: str,
         cert_path: str | None = None,
         token_path: str | None = None,
-        ) -> dict:
-    """Submit one PSI/J batch job and return its id. Does not wait."""
+        sid: str | None = None,
+        ) -> tuple["radical.orbit.EndpointRuntime", "radical.orbit.PSIJ"]:
+    """
+    Open a PSI/J client. Batch jobs use a persistent session so a later
+    client can reconnect with the saved session id. ttl=0 means the
+    session does not expire while this client is disconnected.
+    """
     from radical.orbit import EndpointRuntime
     url = resolve_url(broker_url)
     rt = EndpointRuntime(broker_url=url, cert=cert_path, token=token_path)
     rt.start(wait=True)
     try:
         eid = pick_endpoint(rt, endpoint_name)
-        submitted = rt.get_plugin(eid, "psij").submit_job(job_spec, executor)
-    finally:
+        session_kwargs = {"ttl": 0}
+        if sid:
+            session_kwargs["sid"] = sid
+        psij = rt.get_plugin(eid, "psij", **session_kwargs)
+    except Exception:
         rt.stop()
-    return submitted
+        raise
+    return rt, psij
 
-def _psij(
+def submit_batch_jobs(
         endpoint_name: str,
         broker_url: str | None,
+        job_specs: list[dict],
+        executor: str,
         cert_path: str | None = None,
         token_path: str | None = None,
-        ) -> tuple["radical.orbit.EndpointRuntime", "radical.orbit.PSIJ"]:
-    from radical.orbit import EndpointRuntime
-    url = resolve_url(broker_url)
-    rt = EndpointRuntime(broker_url=url, cert=cert_path, token=token_path)
-    rt.start(wait=True)
-    eid = pick_endpoint(rt, endpoint_name)
-    return rt, rt.get_plugin(eid, "psij")
+        ) -> dict:
+    """
+    Submit every spec on one PSI/J session and return that session id
+    plus the job ids. Does not wait for the jobs to finish.
+    """
+    rt, psij = _psij(endpoint_name, broker_url, cert_path, token_path)
+    job_ids = []
+    try:
+        for job_spec in job_specs:
+            job_ids.append(psij.submit_job(job_spec, executor)["job_id"])
+        sid = psij.sid
+    except Exception:
+        for job_id in job_ids:
+            try:
+                psij.cancel_job(job_id)
+            except Exception:
+                pass
+        raise
+    finally:
+        rt.stop()
+    return {"sid": sid, "job_ids": job_ids}
 
 def batch_job_status(
         endpoint_name: str,
@@ -159,18 +182,19 @@ def batch_job_status(
         job_ids: list[str],
         cert_path: str | None = None,
         token_path: str | None = None,
+        sid: str | None = None,
         ) -> dict:
     """
-    Return {psij_job_id: state} for each id. Missing jobs map to None.
+    Return {psij_job_id: state} for each id in the session that submitted them.
     """
-    rt, psij = _psij(endpoint_name, broker_url, cert_path, token_path)
+    if not sid:
+        raise ValueError("Orbit status requires the PSI/J session id")
+    rt, psij = _psij(
+        endpoint_name, broker_url, cert_path, token_path, sid=sid)
     states = {}
     try:
         for job_id in job_ids:
-            try:
-                states[job_id] = psij.get_job_status(job_id).get("state")
-            except Exception:
-                states[job_id] = None
+            states[job_id] = psij.get_job_status(job_id).get("state")
     finally:
         rt.stop()
     return states
@@ -181,8 +205,12 @@ def cancel_batch_jobs(
         job_ids: list[str],
         cert_path: str | None = None,
         token_path: str | None = None,
+        sid: str | None = None,
         ) -> None:
-    rt, psij = _psij(endpoint_name, broker_url, cert_path, token_path)
+    if not sid:
+        raise ValueError("Orbit cancel requires the PSI/J session id")
+    rt, psij = _psij(
+        endpoint_name, broker_url, cert_path, token_path, sid=sid)
     errors = []
     try:
         for job_id in job_ids:

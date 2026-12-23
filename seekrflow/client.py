@@ -161,14 +161,14 @@ def main():
         "useful in hotshot mode to give a more informative name to the run - "
         "otherwise, it will be named 'hotshot_<inode>_<device>'.")
     parser.add_argument(
-        "-o", "--output-file", dest="output_file", metavar="OUTPUT_FILE",
-        type=str, default="", required=True,
-        help="Output JSON file containing internal states of jobs")
-    parser.add_argument(
         "-c", "--control-file", dest="control_file", metavar="CONTROL_FILE",
         type=str, default="", required=True,
         help="Control JSON file that can change semaphore states, force transfers "\
             "detach jobs, and other control actions.")
+    parser.add_argument(
+        "-o", "--output-file", dest="output_file", metavar="OUTPUT_FILE",
+        type=str, default="", required=True,
+        help="Output JSON file containing internal states of jobs")
     parser.add_argument(
         "-T", "--transfer-from-remote-only", dest="transfer_from_remote_only", 
         metavar="SPEC", type=str, nargs="*", default=None,

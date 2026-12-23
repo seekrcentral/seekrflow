@@ -22,15 +22,18 @@ def test_submit_orbit_job_stores_one_id_per_index(monkeypatch, tmp_path):
     def fake_submit_workload(resource, workload, payload, silent=False):
         return workload((payload,))
 
-    def fake_batch(endpoint, broker_url, job_spec, executor, cert_path=None, token_path=None):
-        submitted.append((executor, job_spec["arguments"][1]))
-        return {"job_id": f"psij-{len(submitted)}"}
+    def fake_batch(endpoint, broker_url, job_specs, executor, cert_path=None, token_path=None):
+        job_ids = []
+        for job_spec in job_specs:
+            submitted.append((executor, job_spec["arguments"][1]))
+            job_ids.append(f"psij-{len(submitted)}")
+        return {"sid": "session-1", "job_ids": job_ids}
 
     monkeypatch.setattr(
         "seekrflow.modules.workload_managers.remote_local.submit_workload",
         fake_submit_workload)
     monkeypatch.setattr(
-        "seekrflow.modules.remote_interfaces.orbit.submit_batch_job",
+        "seekrflow.modules.remote_interfaces.orbit.submit_batch_jobs",
         fake_batch)
 
     root = tmp_path / "model"
@@ -68,6 +71,7 @@ def test_submit_orbit_job_stores_one_id_per_index(monkeypatch, tmp_path):
     assert submitted[0][0] == "slurm"
     info = json.loads((root / ".batch_runner" / "batch_info_0.json").read_text())
     assert info["psij_job_ids"] == {"0": "psij-1", "1": "psij-2"}
+    assert info["psij_sid"] == "session-1"
 
 
 def test_orbit_status_maps_psij_states(monkeypatch, tmp_path):
@@ -79,7 +83,9 @@ def test_orbit_status_maps_psij_states(monkeypatch, tmp_path):
         "internal_id": 3,
         "job_name": "my_run_eq",
         "psij_job_ids": {"0": "job-a", "1": "job-b"},
+        "psij_sid": "session-3",
     }))
+    seen = {}
     (states / "stage_state_3_0_0.json").write_text(json.dumps({
         "state": "started",
         "finished": False,
@@ -92,9 +98,14 @@ def test_orbit_status_maps_psij_states(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "seekrflow.modules.workload_managers.remote_local.submit_workload",
         fake_submit_workload)
+    def fake_status(endpoint, broker_url, job_ids, cert_path=None, token_path=None, sid=None):
+        seen["sid"] = sid
+        seen["job_ids"] = list(job_ids)
+        return {"job-a": "ACTIVE", "job-b": "COMPLETED"}
+
     monkeypatch.setattr(
         "seekrflow.modules.remote_interfaces.orbit.batch_job_status",
-        lambda *args, **kwargs: {"job-a": "ACTIVE", "job-b": "COMPLETED"},
+        fake_status,
     )
 
     result = workload_orbit.orbit_status(
@@ -114,3 +125,48 @@ def test_orbit_status_maps_psij_states(monkeypatch, tmp_path):
     assert members["1"]["state"] == "failed"
     progress = result["payload"]["my_run"]["3"]["stage_dicts_by_stage_index"][0]
     assert progress["stage_anchor_swarm_progress_list"] == [[0, 1, None, 0.4]]
+    assert seen["sid"] == "session-3"
+    assert seen["job_ids"] == ["job-a", "job-b"]
+
+
+def test_orbit_cancel_reconnects_to_saved_session(monkeypatch, tmp_path):
+    batch = tmp_path / ".batch_runner"
+    batch.mkdir()
+    (batch / "batch_info_3.json").write_text(json.dumps({
+        "internal_id": 3,
+        "job_name": "my_run_eq",
+        "psij_job_ids": {"0": "job-a", "1": "job-b"},
+        "psij_sid": "session-3",
+    }))
+    seen = {}
+
+    def fake_submit_workload(resource, workload, payload, silent=False):
+        return workload((payload,))
+
+    def fake_cancel(endpoint, broker_url, job_ids, cert_path=None, token_path=None, sid=None):
+        seen["sid"] = sid
+        seen["job_ids"] = list(job_ids)
+
+    monkeypatch.setattr(
+        "seekrflow.modules.workload_managers.remote_local.submit_workload",
+        fake_submit_workload)
+    monkeypatch.setattr(
+        "seekrflow.modules.remote_interfaces.orbit.cancel_batch_jobs",
+        fake_cancel,
+    )
+
+    result = workload_orbit.orbit_cancel(
+        _resource(),
+        {"system_payloads": {"my_run": {
+            "root_dir": str(tmp_path),
+            "jobs": [{
+                "internal_id": 3,
+                "job_id": "3",
+                "stage_indices": [0],
+                "array_indices": [0, 1],
+            }],
+        }}},
+    )
+    assert result["success"] is True
+    assert seen["sid"] == "session-3"
+    assert seen["job_ids"] == ["job-a", "job-b"]

@@ -43,6 +43,7 @@ def orbit_prepare_workload(args):
         "internal_id": internal_id,
         "job_name": payload["resource_payload"]["job_name"],
         "psij_job_ids": {},
+        "psij_sid": None,
         "spec_paths": spec_paths,
     }
     info_path.write_text(json.dumps(info, indent=2))
@@ -60,6 +61,7 @@ def orbit_record_job_ids(args):
     with open(payload["batch_info_path"]) as handle:
         info = json.load(handle)
     info["psij_job_ids"] = payload["psij_job_ids"]
+    info["psij_sid"] = payload["psij_sid"]
     with open(payload["batch_info_path"], "w") as handle:
         json.dump(info, handle, indent=2)
     return {"success": True}
@@ -108,26 +110,31 @@ def submit_orbit_job(
         resource, orbit_prepare_workload, manager_payload, silent)
     interface = resource.remote_interface
     resource_payload = manager_payload["resource_payload"]
-    psij_job_ids = {}
+    indexes = []
+    specs = []
     for index, spec_path in prepared["spec_paths"].items():
         command = f"python {prepared['job_py']} {spec_path}"
         if resource_payload.get("worker_init"):
             command = f"{resource_payload['worker_init']}; {command}"
-        submitted = remote_orbit.submit_batch_job(
-            interface.endpoint,
-            interface.broker_url,
-            _batch_spec(resource_payload, command, manager_payload["root_dir"]),
-            resource_payload["executor"],
-            cert_path=interface.cert_path,
-            token_path=interface.token_path,
-        )
-        psij_job_ids[str(index)] = submitted["job_id"]
+        indexes.append(str(index))
+        specs.append(_batch_spec(
+            resource_payload, command, manager_payload["root_dir"]))
+    submitted = remote_orbit.submit_batch_jobs(
+        interface.endpoint,
+        interface.broker_url,
+        specs,
+        resource_payload["executor"],
+        cert_path=interface.cert_path,
+        token_path=interface.token_path,
+    )
+    psij_job_ids = dict(zip(indexes, submitted["job_ids"]))
     submit_workload(
         resource,
         orbit_record_job_ids,
         {
             "batch_info_path": prepared["batch_info_path"],
             "psij_job_ids": psij_job_ids,
+            "psij_sid": submitted["sid"],
         },
         silent,
     )
@@ -164,6 +171,7 @@ def orbit_collect_files(args):
                     )
             jobs_out[str(job.get("job_id"))] = {
                 "psij_job_ids": info.get("psij_job_ids") or {},
+                "psij_sid": info.get("psij_sid"),
                 "stages": stages,
             }
         systems[system_name] = jobs_out
@@ -190,16 +198,24 @@ def orbit_status(resource, manager_payload, silent=False):
     collected = submit_workload(
         resource, orbit_collect_files, manager_payload, silent)
     interface = resource.remote_interface
-    ids = [
-        psij_id
-        for jobs in collected["systems"].values()
-        for job in jobs.values()
-        for psij_id in (job.get("psij_job_ids") or {}).values()
-    ]
-    states = remote_orbit.batch_job_status(
-        interface.endpoint, interface.broker_url, ids,
-        cert_path=interface.cert_path, token_path=interface.token_path,
-    ) if ids else {}
+    ids_by_sid = {}
+    for jobs in collected["systems"].values():
+        for job in jobs.values():
+            job_ids = list((job.get("psij_job_ids") or {}).values())
+            if not job_ids:
+                continue
+            sid = job.get("psij_sid")
+            if not sid:
+                raise RuntimeError(
+                    "Orbit batch record is missing the PSI/J session id")
+            ids_by_sid.setdefault(sid, []).extend(job_ids)
+    states = {}
+    for sid, ids in ids_by_sid.items():
+        states.update(remote_orbit.batch_job_status(
+            interface.endpoint, interface.broker_url, ids,
+            cert_path=interface.cert_path, token_path=interface.token_path,
+            sid=sid,
+        ))
     payload = {}
     for system_name, jobs in collected["systems"].items():
         by_job_id = {}
@@ -252,18 +268,24 @@ def orbit_cancel(resource, manager_payload, silent=False):
     import seekrflow.modules.remote_interfaces.orbit as remote_orbit
     collected = submit_workload(
         resource, orbit_collect_files, manager_payload, silent)
-    ids = [
-        psij_id
-        for jobs in collected["systems"].values()
-        for job in jobs.values()
-        for psij_id in (job.get("psij_job_ids") or {}).values()
-    ]
-    if ids:
+    ids_by_sid = {}
+    for jobs in collected["systems"].values():
+        for job in jobs.values():
+            job_ids = list((job.get("psij_job_ids") or {}).values())
+            if not job_ids:
+                continue
+            sid = job.get("psij_sid")
+            if not sid:
+                raise RuntimeError(
+                    "Orbit batch record is missing the PSI/J session id")
+            ids_by_sid.setdefault(sid, []).extend(job_ids)
+    for sid, ids in ids_by_sid.items():
         remote_orbit.cancel_batch_jobs(
             resource.remote_interface.endpoint,
             resource.remote_interface.broker_url,
             ids,
             cert_path=resource.remote_interface.cert_path,
             token_path=resource.remote_interface.token_path,
+            sid=sid,
         )
     return {"success": True, "error": None}

@@ -156,6 +156,7 @@ python ~/seekrflow/seekrflow/parameterize.py seekrflow.json
 mamba deactivate
 mamba activate SEEKR
 python ~/seekrflow/seekrflow/prepare.py seekrflow.json
+python ~/seekrflow/seekrflow/check.py seekrflow.json
 python ~/seekrflow/seekrflow/client.py run -i seekrflow.json -o seekrflow_output.json -c seekrflow_control.json
 ```
 
@@ -169,6 +170,7 @@ python ~/seekrflow/seekrflow/tui.py seekrflow_control.json seekrflow_output.json
 And when the job is finished:
 
 ```sh
+python ~/seekrflow/seekrflow/check.py seekrflow.json
 python ~/seekr/seekr/analyze.py work/root/model.json
 ```
 

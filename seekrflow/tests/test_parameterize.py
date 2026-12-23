@@ -199,7 +199,9 @@ def test_create_complex_provided_sdf_skips_conversion(tmp_path, monkeypatch):
     sdf.write_text("mock sdf\n")
     flow = _flow(pdb)
     _disable_structure_prep(flow)
-    flow.workflow.components.get_member("ligand").sdf_file = str(sdf)
+    ligand = flow.workflow.components.get_member("ligand")
+    ligand.sdf_file = str(sdf)
+    ligand.smiles_string = "C=O"
     param = tmp_path / "parameterize"
     param.mkdir()
     parameterize.split_components(flow, str(param), str(pdb))
@@ -236,3 +238,109 @@ def test_create_complex_provided_sdf_skips_conversion(tmp_path, monkeypatch):
     assert parameterize.create_complex(flow, str(param)) == (
         "complex_system.xml", "complex_solvent.pdb")
     assert "mock sdf" in (param / "ligand.sdf").read_text()
+
+
+def test_create_complex_passes_smiles_string(tmp_path, monkeypatch):
+    pdb = _write_complex(tmp_path)
+    flow = _flow(pdb)
+    _disable_structure_prep(flow)
+    flow.parameterizer.pdb_to_sdf_settings = (
+        parameterize_structures.PDB_to_SDF_settings())
+    ligand = flow.workflow.components.get_member("ligand")
+    ligand.sdf_file = ""
+    ligand.smiles_string = "C=O"
+    param = tmp_path / "parameterize"
+    param.mkdir()
+    parameterize.split_components(flow, str(param), str(pdb))
+
+    seen = {}
+
+    def record(ligand_pdb_filename, ligand_sdf_filename, pdb_to_sdf_settings,
+               smiles_string=""):
+        seen["smiles_string"] = smiles_string
+        with open(ligand_sdf_filename, "w") as handle:
+            handle.write("mock sdf\n")
+
+    def fake_protein(_pdb_filename):
+        return None, _FakeTop(5), np.zeros([5, 3]) * unit.nanometers
+
+    def fake_ligand(
+            ligand_sdf_filename, ligand_pdb_filename, param_directory,
+            draw_ligand=True, ligand_resname="LIG", ligand_resseq=None,
+            chain=None):
+        return (
+            None,
+            _FakeTop(4),
+            np.zeros([4, 3]) * unit.nanometers,
+            "fake_offmol",
+        )
+
+    monkeypatch.setattr(parameterize, "make_small_molecule_sdf_from_pdb", record)
+    monkeypatch.setattr(
+        parameterize.base, "make_protein_openmm_and_mdtraj_top", fake_protein)
+    monkeypatch.setattr(
+        parameterize.base, "make_ligand_openmm_and_mdtraj_top", fake_ligand)
+    monkeypatch.setattr(
+        parameterize.parameterize_algorithms,
+        "parameterize_and_check_complex",
+        lambda *args, **kwargs: ("complex_system.xml", "complex_solvent.pdb"),
+    )
+    assert parameterize.create_complex(flow, str(param)) == (
+        "complex_system.xml", "complex_solvent.pdb")
+    assert seen["smiles_string"] == "C=O"
+
+def test_create_complex_adds_protein_offmols(tmp_path, monkeypatch):
+    pdb = _write_complex(tmp_path)
+    sdf = tmp_path / "ligand_src.sdf"
+    sdf.write_text("mock sdf\n")
+    flow = _flow(pdb)
+    _disable_structure_prep(flow)
+    flow.parameterizer.protein_as_offmol = True
+    flow.workflow.components.get_member("ligand").sdf_file = str(sdf)
+    param = tmp_path / "parameterize"
+    param.mkdir()
+    parameterize.split_components(flow, str(param), str(pdb))
+
+    def fake_protein_offmols(protein_pdb, param_directory, member_name,
+                             chain_counter):
+        assert member_name == "receptor"
+        assert chain_counter == 0
+        return (
+            _FakeTop(5),
+            np.zeros([5, 3]) * unit.nanometers,
+            ["protein_offmol"],
+            1,
+            [("A", "ALA", "1")] * 5,
+        )
+
+    def fake_ligand(
+            ligand_sdf_filename, ligand_pdb_filename, param_directory,
+            draw_ligand=True, ligand_resname="LIG", ligand_resseq=None,
+            chain=None):
+        return (
+            None,
+            _FakeTop(4),
+            np.zeros([4, 3]) * unit.nanometers,
+            "fake_offmol",
+        )
+
+    seen = {}
+
+    def capture(topology, positions, molecules, *args):
+        seen["molecules"] = molecules
+        seen["n_atoms"] = topology.n_atoms
+        return "complex_system.xml", "complex_solvent.pdb"
+
+    monkeypatch.setattr(
+        parameterize, "_protein_chains_as_offmols", fake_protein_offmols)
+    monkeypatch.setattr(
+        parameterize.base, "make_ligand_openmm_and_mdtraj_top", fake_ligand)
+    monkeypatch.setattr(
+        parameterize.parameterize_algorithms,
+        "parameterize_and_check_complex",
+        capture,
+    )
+    assert parameterize.create_complex(flow, str(param)) == (
+        "complex_system.xml", "complex_solvent.pdb")
+    assert seen["molecules"] == ["protein_offmol", "fake_offmol"]
+    assert seen["n_atoms"] == 9

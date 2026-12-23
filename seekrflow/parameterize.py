@@ -197,15 +197,20 @@ def make_small_molecule_sdf_from_pdb(
         ligand_pdb_filename: str,
         ligand_sdf_filename: str,
         pdb_to_sdf_settings: parameterize_structures.PDB_to_SDF_settings,
+        smiles_string: str = "",
         ) -> None:
     """
     Convert a small-molecule PDB to SDF using ``pdb_to_sdf_settings``.
 
     Prefer an explicit ``Small_molecule_component.sdf_file`` when possible.
     Callers must pass non-None settings; ``Parameterizer.pdb_to_sdf_settings``
-    of ``None`` means conversion is disabled.
+    of ``None`` means conversion is disabled. ``smiles_string`` is forwarded
+    to the RDKit engine to assign bond orders; an empty string leaves
+    conversion unchanged.
     """
-    pdb_to_sdf_settings.run(ligand_pdb_filename, ligand_sdf_filename)
+    pdb_to_sdf_settings.run(
+        ligand_pdb_filename, ligand_sdf_filename,
+        smiles_string=smiles_string)
 
 
 def split_components(
@@ -379,6 +384,96 @@ def _stamp_member_chain_ids(topology, members) -> None:
         if chain_str:
             chain.id = str(chain_str).strip()
 
+def _protein_chains_as_offmols(
+        protein_pdb: str,
+        param_directory: str,
+        member_name: str,
+        chain_counter: int,
+        ) -> tuple[mdtraj.Topology, typing.Any, list, int, list]:
+    """
+    Collapse every chain in ``protein_pdb`` to a single residue and return
+    one OpenFF Molecule per chain.
+
+    Residue names start at ``XX{chain_counter}`` so two protein components
+    do not both become ``XX0``. Atom order is unchanged, and the returned
+    positions are the PDB coordinates in nanometers.
+    """
+    import openmm.app as openmm_app
+    from openff.toolkit.topology import Molecule
+    import openff.toolkit.topology
+
+    with open(protein_pdb, "r") as handle:
+        protein = openmm_app.PDBFile(handle)
+    source = protein.topology
+    positions = protein.getPositions(asNumpy=True)
+    collapsed = openmm_app.Topology()
+    new_atoms = {}
+    residue_records = []
+    for chain in source.chains():
+        if chain_counter > 9:
+            raise ValueError(
+                f"Protein '{member_name}' needs residue name "
+                f"XX{chain_counter}, which does not fit in a PDB residue "
+                "name. At most 10 protein chains can be parameterized as "
+                "OpenFF molecules.")
+        new_chain = collapsed.addChain(chain.id)
+        collapsed.addResidue(f"XX{chain_counter:01d}", new_chain, "1")
+        chain_counter += 1
+        new_residue = list(collapsed.residues())[-1]
+        for residue in chain.residues():
+            for atom in residue.atoms():
+                new_atom = collapsed.addAtom(
+                    atom.name, atom.element, new_residue, atom.id)
+                new_atoms[atom] = new_atom
+                residue_records.append(
+                    (chain.id, residue.name, residue.id))
+    for atom1, atom2 in source.bonds():
+        if atom1 in new_atoms and atom2 in new_atoms:
+            collapsed.addBond(new_atoms[atom1], new_atoms[atom2])
+
+    collapsed_pdb = os.path.join(
+        param_directory, f"{member_name}-offmol.pdb")
+    with open(collapsed_pdb, "w") as handle:
+        openmm_app.PDBFile.writeFile(collapsed, positions, handle)
+    
+    offmols = []
+    for chain in source.chains():
+        chain_top = openmm_app.Topology()
+        new_chain = chain_top.addChain(chain.id)
+        copied = {}
+        for residue in chain.residues():
+            new_residue = chain_top.addResidue(
+                residue.name, new_chain, residue.id)
+            for atom in residue.atoms():
+                copied[atom] = chain_top.addAtom(
+                    atom.name, atom.element, new_residue, atom.id)
+        for atom1, atom2 in source.bonds():
+            if atom1 in copied and atom2 in copied:
+                chain_top.addBond(copied[atom1], copied[atom2])
+        chain_positions = positions[
+            [atom.index for atom in chain.atoms()]]
+        chain_pdb = os.path.join(
+            param_directory,
+            f"{member_name}-polymer-{chain.index}.pdb")
+        with open(chain_pdb, "w") as handle:
+            openmm_app.PDBFile.writeFile(
+                chain_top, chain_positions, handle)
+        polymer = openff.toolkit.topology.Topology.from_pdb(chain_pdb)
+        chain_molecules = list(polymer.molecules)
+        if len(chain_molecules) != 1:
+            raise ValueError(
+                f"Protein '{member_name}' chain {chain.index} produced "
+                f"{len(chain_molecules)} molecules. A missing peptide "
+                "bond splits a chain into more than one molecule.")
+        offmols.append(chain_molecules[0])
+    return (
+        mdtraj.Topology.from_openmm(collapsed),
+        positions,
+        offmols,
+        chain_counter,
+        residue_records,
+    )
+
 def create_complex(
         seekrflow: structures.Seekrflow,
         param_directory: str,
@@ -396,6 +491,8 @@ def create_complex(
     complex_md_topology = None
     complex_positions = None
     offmols = []
+    next_protein_chain = 0
+    protein_residue_records = []
     if ligand_residues is None:
         ligand_residues = {}
 
@@ -419,8 +516,17 @@ def create_complex(
         basename = os.path.join(param_directory, member.name)
         latest_pdb = _apply_protein_fixer_pdb2pqr(
             parameterizer, component_pdb, basename)
-        _prot_top, prot_md_top, prot_pos = \
-            base.make_protein_openmm_and_mdtraj_top(latest_pdb)
+        if (parameterizer.protein_as_offmol
+                and isinstance(member, components_module.Protein_component)):
+            (prot_md_top, prot_pos, prot_offmols, next_protein_chain,
+            residue_records) = _protein_chains_as_offmols(
+                    latest_pdb, param_directory, member.name,
+                    next_protein_chain)
+            offmols.extend(prot_offmols)
+            protein_residue_records.extend(residue_records)
+        else:
+            _prot_top, prot_md_top, prot_pos = \
+                base.make_protein_openmm_and_mdtraj_top(latest_pdb)
         complex_md_topology, complex_positions = _join_mdtraj_topologies(
             complex_md_topology, complex_positions, prot_md_top, prot_pos)
     
@@ -462,11 +568,13 @@ def create_complex(
                     f"and parameterizer.pdb_to_sdf_settings is None. Provide "
                     f"Small_molecule_component.sdf_file, or set "
                     f"pdb_to_sdf_settings (e.g. engine='rdkit') to convert "
-                    f"from the split PDB."
+                    f"from the split PDB. smiles_string is only used by that "
+                    f"conversion."
                 )
             make_small_molecule_sdf_from_pdb(
                 component_pdb, sdf_dest,
-                pdb_to_sdf_settings=parameterizer.pdb_to_sdf_settings)
+                pdb_to_sdf_settings=parameterizer.pdb_to_sdf_settings,
+                smiles_string=member.smiles_string)
         member.sdf_file = sdf_dest
         chain = getattr(member.selector, "chain", None)
         source = ligand_residues.get(member.name)
@@ -516,6 +624,7 @@ def create_complex(
         parameterizer,
         seekrflow.physical_attributes,
         md_settings,
+        protein_residue_records,
     )
 
 def parameterize(

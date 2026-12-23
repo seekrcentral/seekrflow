@@ -256,8 +256,10 @@ class PDB_to_SDF_settings:
 
     Engines:
       * ``rdkit`` (default) — open-source; uses PDB connectivity and sanitizes.
+        A ``smiles_string`` assigns bond orders from that SMILES before writing.
       * ``openeye`` — optional; often more robust for tricky ligands, but we
-        intend to phase it out in favor of RDKit / explicit SDFs.
+        intend to phase it out in favor of RDKit / explicit SDFs. Does not
+        accept ``smiles_string``.
     """
     engine: typing.Literal["rdkit", "openeye"] = field(
         default="rdkit",
@@ -268,13 +270,24 @@ class PDB_to_SDF_settings:
             self,
             input_pdb_filename: str,
             output_sdf_filename: str,
+            smiles_string: str = "",
             ) -> None:
         """
         Convert ``input_pdb_filename`` to ``output_sdf_filename``.
+
+        ``smiles_string`` is passed to the RDKit engine to assign bond orders.
+        An empty string keeps the previous sanitize-only conversion.
         """
         if self.engine == "rdkit":
-            self._run_rdkit(input_pdb_filename, output_sdf_filename)
+            self._run_rdkit(
+                input_pdb_filename, output_sdf_filename,
+                smiles_string=smiles_string)
         elif self.engine == "openeye":
+            if smiles_string:
+                raise ValueError(
+                    "smiles_string bond-order assignment requires "
+                    "pdb_to_sdf_settings.engine='rdkit'."
+                )
             self._run_openeye(input_pdb_filename, output_sdf_filename)
         else:
             raise ValueError(f"Unknown PDB→SDF engine: {self.engine}")
@@ -283,6 +296,7 @@ class PDB_to_SDF_settings:
     def _run_rdkit(
             input_pdb_filename: str,
             output_sdf_filename: str,
+            smiles_string: str = "",
             ) -> None:
         from rdkit import Chem
         # sanitize=False first so we can attempt bond-order perception ourselves
@@ -293,19 +307,66 @@ class PDB_to_SDF_settings:
             f"RDKit could not parse ligand PDB {input_pdb_filename}. "\
             "Provide Small_molecule_component.sdf_file explicitly, or try "\
             "pdb_to_sdf_settings.engine='openeye'."
-        try:
-            Chem.SanitizeMol(mol)
-        except Exception as exc:
-            raise RuntimeError(
-                f"RDKit could not sanitize molecule from "
-                f"{input_pdb_filename} ({exc}). PDB files often lack bond "
-                "orders; supply an SDF via Small_molecule_component.sdf_file."
-            ) from exc
+        if smiles_string:
+            mol = PDB_to_SDF_settings._assign_bond_orders_from_smiles(
+                mol, smiles_string, input_pdb_filename)
+        else:
+            try:
+                Chem.SanitizeMol(mol)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"RDKit could not sanitize molecule from "
+                    f"{input_pdb_filename} ({exc}). PDB files often lack bond "
+                    "orders; supply an SDF via Small_molecule_component.sdf_file."
+                ) from exc
         writer = Chem.SDWriter(output_sdf_filename)
         writer.write(mol)
         writer.close()
         assert os.path.exists(output_sdf_filename), \
             f"RDKit failed to write SDF {output_sdf_filename}."
+
+    @staticmethod
+    def _assign_bond_orders_from_smiles(
+            mol,
+            smiles_string: str,
+            input_pdb_filename: str,
+            ):
+        """
+        Assign bond orders from a heavy-atom SMILES onto a ligand PDB mol.
+
+        The PDB is already the split ligand. ``AssignBondOrdersFromTemplate``
+        keeps PDB atom order and coordinates, and it fails when the template
+        carries explicit hydrogens, so those are removed first. Hydrogens are
+        not added here; the ligand builder adds them after copying coordinates.
+        """
+        from rdkit import Chem
+        from rdkit.Chem import AllChem
+        template = Chem.MolFromSmiles(smiles_string)
+        if template is None:
+            raise ValueError(
+                f"RDKit could not parse smiles_string {smiles_string!r} "
+                f"for ligand PDB {input_pdb_filename}."
+            )
+        template = Chem.RemoveHs(template)
+        try:
+            mol = AllChem.AssignBondOrdersFromTemplate(template, mol)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"RDKit could not assign bond orders from smiles_string "
+                f"{smiles_string!r} onto {input_pdb_filename} ({exc}). "
+                "The SMILES must match the PDB protonation and tautomer, "
+                "and the PDB connectivity (CONECT records or distance-based "
+                "bonds) must match the SMILES heavy-atom graph. More than "
+                "one disconnected copy in the component PDB will not match."
+            ) from exc
+        # SDF does not keep PDB residue info. _Name is what the coordinate
+        # copy reads after the file is loaded again.
+        for atom in mol.GetAtoms():
+            info = atom.GetPDBResidueInfo()
+            if info is not None and info.GetName().strip():
+                atom.SetProp("_Name", info.GetName().strip())
+        Chem.CreateAtomStringPropertyList(mol, "_Name")
+        return mol
 
     @staticmethod
     def _run_openeye(
@@ -356,6 +417,9 @@ class Parameterizer:
       * ``small_molecule_forcefield`` — GAFF / OpenFF / espaloma name or path
         (SystemGenerator ``small_molecule_forcefield=``), e.g. ``gaff-2.11``,
         ``openff-2.0.0``, or ``espaloma-0.3.2.pt``.
+      * ``protein_as_offmol`` — when True, each protein chain is collapsed
+        to one residue and parameterized with ``small_molecule_forcefield``.
+        When False, ``forcefields`` parameterizes the protein residues.
     """
     complex_pdb_filename: str = field(
         default="",
@@ -397,6 +461,10 @@ class Parameterizer:
         default="octahedron",
         validator=validators.instance_of(str),
         )
+    protein_as_offmol: bool = field(
+        default=False,
+        validator=validators.instance_of(bool),
+    )
 
     def is_espaloma(self) -> bool:
         """

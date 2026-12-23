@@ -193,14 +193,14 @@ def main():
         "control_file", metavar="CONTROL_FILE", type=str,
         help="The control JSON file passed to client.py with -c.")
     parser.add_argument(
-        "status_file", metavar="STATUS_FILE", type=str,
-        help="The status (output) JSON file passed to client.py with -o.")
+        "output_file", metavar="OUTPUT_FILE", type=str,
+        help="The output (status) JSON file passed to client.py with -o.")
     parser.add_argument(
         "-i", "--interval", dest="interval", metavar="SECONDS", type=float,
         default=2.0, help="How often to re-read the status file. Default: 2.")
     args = parser.parse_args()
     os.environ.setdefault("ESCDELAY", "25")
-    curses.wrapper(Tui(args.control_file, args.status_file, args.interval).run)
+    curses.wrapper(Tui(args.control_file, args.output_file, args.interval).run)
 
 if __name__ == "__main__":
     main()

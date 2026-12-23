@@ -102,6 +102,7 @@ run with the following commands:
   mamba deactivate
   mamba activate SEEKR
   python ~/seekrflow/seekrflow/prepare.py seekrflow.json
+  python ~/seekrflow/seekrflow/check.py seekrflow.json
   python ~/seekrflow/seekrflow/client.py run -i seekrflow.json -o seekrflow_output.json -c seekrflow_control.json
 
 Then, in a different terminal, run the user interface to see the job progress and control the job:
@@ -115,6 +116,7 @@ And when the job is finished:
 
 .. code-block:: bash
 
+  python ~/seekrflow/seekrflow/check.py seekrflow.json
   python ~/seekr/seekr/analyze.py work/root/model.json
 
 For detailed installation instructions, see the :doc:`getting_started` guide.

@@ -82,6 +82,62 @@ def regenerate_espaloma_system(
     system_generator.template_generator.add_molecules(protein_molecules)
     return system_generator.create_system(new_solvated_topology)
 
+def _restore_protein_residues(topology, atom_records):
+    """
+    Split each collapsed XX residue back into the original amino acids.
+
+    Atom order and bonds are unchanged. ``atom_records`` has one
+    ``(chain_id, resname, resid)`` entry per protein atom, in topology order.
+    """
+    import openmm.app as openmm_app
+
+    restored = openmm_app.Topology()
+    box = topology.getPeriodicBoxVectors()
+    if box is not None:
+        restored.setPeriodicBoxVectors(box)
+    new_atoms = {}
+    record_index = 0
+    current_source_chain = None
+    current_chain = None
+    current_residue_key = None
+    current_residue = None
+    for atom in topology.atoms():
+        source_chain = atom.residue.chain
+        collapsed = (
+            len(atom.residue.name) == 3
+            and atom.residue.name.startswith("XX")
+            and atom.residue.name[2].isdigit())
+        if collapsed:
+            chain_id, resname, resid = atom_records[record_index]
+            record_index += 1
+            if source_chain is not current_source_chain:
+                current_chain = restored.addChain(chain_id)
+                current_source_chain = source_chain
+                current_residue_key = None
+            residue_key = (resname, str(resid))
+            if residue_key != current_residue_key:
+                current_residue = restored.addResidue(
+                    resname, current_chain, str(resid))
+                current_residue_key = residue_key
+        else:
+            if source_chain is not current_source_chain:
+                current_chain = restored.addChain(source_chain.id)
+                current_source_chain = source_chain
+                current_residue_key = None
+            residue_key = atom.residue.index
+            if residue_key != current_residue_key:
+                current_residue = restored.addResidue(
+                    atom.residue.name, current_chain, atom.residue.id)
+                current_residue_key = residue_key
+        new_atoms[atom] = restored.addAtom(
+            atom.name, atom.element, current_residue, atom.id)
+    if record_index != len(atom_records):
+        raise ValueError(
+            f"Protein residue records cover {len(atom_records)} atoms, "
+            f"but the topology has {record_index} collapsed protein atoms.")
+    for bond in topology.bonds():
+        restored.addBond(new_atoms[bond[0]], new_atoms[bond[1]])
+    return restored
 
 def parameterize_and_check_complex(
         complex_topology: "openmm.app.Topology",
@@ -95,6 +151,7 @@ def parameterize_and_check_complex(
         parameterizer: parameterize_structures.Parameterizer,
         physical_attributes: base.Physical_attributes,
         md_settings: scale_settings_module.Molecular_dynamics_scale_settings,
+        protein_residue_records: list | None = None,
         ) -> tuple[str, str]:
     """
     Parameterize and solvate the complex; write canonical XML and PDB outputs.
@@ -125,7 +182,7 @@ def parameterize_and_check_complex(
             DEFAULT_BAROSTAT_PERIOD)
     else:
         barostat = None
-
+    
     system_generator = SystemGenerator(
         forcefields=parameterizer.forcefields,
         forcefield_kwargs=forcefield_kwargs,
@@ -149,8 +206,12 @@ def parameterize_and_check_complex(
     nonsolvated_positions_minimized = state.getPositions()
     output_pdb_filename_nosolv = os.path.join(
         param_dir, parameterize_structures.COMPLEX_NO_SOLVENT_PDB)
+    pdb_topology = nonsolvated_topology
+    if protein_residue_records:
+        pdb_topology = _restore_protein_residues(
+            nonsolvated_topology, protein_residue_records)
     openmm_app.PDBFile.writeFile(
-        nonsolvated_topology, nonsolvated_positions_minimized,
+        pdb_topology, nonsolvated_positions_minimized,
         file=open(output_pdb_filename_nosolv, "w"),
         keepIds=True)
 
@@ -168,7 +229,7 @@ def parameterize_and_check_complex(
 
     serialized_system_xml = os.path.join(
         param_dir, parameterize_structures.COMPLEX_SYSTEM_XML)
-    if parameterizer.is_espaloma():
+    if parameterizer.is_espaloma() and not parameterizer.protein_as_offmol:
         new_system = regenerate_espaloma_system(
             system_generator,
             solvated_topology,
@@ -195,15 +256,19 @@ def parameterize_and_check_complex(
     simulation.context.setPositions(solvated_positions)
     output_pdb_filename = os.path.join(
         param_dir, parameterize_structures.COMPLEX_SOLVENT_PDB)
+    pdb_solvated_topology = solvated_topology
+    if protein_residue_records:
+        pdb_solvated_topology = _restore_protein_residues(
+            solvated_topology, protein_residue_records)
     openmm_app.PDBFile.writeFile(
-        solvated_topology, solvated_positions,
+        pdb_solvated_topology, solvated_positions,
         file=open(output_pdb_filename, "w"),
         keepIds=True)
     traj = mdtraj.load(output_pdb_filename)
-    traj.topology = mdtraj.Topology.from_openmm(solvated_topology)
+    traj.topology = mdtraj.Topology.from_openmm(pdb_solvated_topology)
     traj.image_molecules(inplace=True)
     openmm_app.PDBFile.writeFile(
-        solvated_topology, traj.xyz[0] * 10.0,
+        pdb_solvated_topology, traj.xyz[0] * 10.0,
         file=open(output_pdb_filename, "w"),
         keepIds=True)
 
